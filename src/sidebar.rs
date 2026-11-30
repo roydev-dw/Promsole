@@ -382,10 +382,11 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 let gap = icons::BTN_GAP;
                 // Botones centrados con el texto del buscador (misma línea central).
                 let cy = hdr.bottom() - widgets::SEARCH_H * 0.5;
-                let plus = icons::button_rect(pos2(hdr.right() - BTN / 2.0, cy));
+                // El trazo del + termina en el borde interior de las tarjetas.
+                let plus = icons::button_rect(pos2(hdr.right() - 5.5, cy));
                 let split = icons::button_rect(pos2(plus.left() - gap - BTN / 2.0, cy));
                 let field = Rect::from_min_max(
-                    pos2(hdr.left() + 4.0, hdr.bottom() - widgets::SEARCH_H),
+                    pos2(hdr.left() + 0.5, hdr.bottom() - widgets::SEARCH_H),
                     pos2((split.left() - gap).max(hdr.left() + 44.0), hdr.bottom()),
                 );
                 widgets::search_field_at(ui, app, Id::new("tab_filter"), &mut tab_filter, "Buscar pestañas…", field);
@@ -512,13 +513,13 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let changes_y = if has_branch { branch_y } else { path_y };
 
                     // Columna izquierda: capas para workspaces, ">_" para pestañas.
-                    let icon_color = row.color.map(|c| theme::mix(tab_pastel(&th, c), th.muted(), 0.25)).unwrap_or(th.muted());
+                    let icon_color = th.muted();
                     let icon_x = rect.left() + 12.0;
                     if is_ws {
                         icons::layers(
                             ui.painter(),
                             Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
-                            if active { th.foreground } else { icon_color },
+                            if active { th.accent } else { icon_color },
                         );
                     } else {
                         icons::terminal(

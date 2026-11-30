@@ -123,10 +123,10 @@ pub fn search_field_at(
     let p = ui.painter();
     // Telescope: sin tarjeta, sólo el prompt y una regla inferior.
     p.text(
-        egui::pos2(rect.left() + 2.0, rect.center().y),
+        egui::pos2(rect.left() - 1.0, rect.center().y),
         Align2::LEFT_CENTER,
         "❯",
-        app.font(),
+        crate::fonts::mono_bold(app.settings.font_size),
         th.accent,
     );
     let resp = ui.put(
