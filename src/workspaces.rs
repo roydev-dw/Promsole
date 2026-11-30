@@ -35,17 +35,26 @@ fn next_name(workspaces: &[Workspace]) -> String {
     }
 }
 
-/// Quita `tab_id` de su workspace. Si quedan 0 o 1 pestañas, el workspace se
-/// disuelve y las pestañas restantes vuelven a estar sueltas.
+/// Quita `tab_id` de su workspace. Un workspace puede tener una sola pestaña:
+/// sólo se elimina cuando se queda con 0.
 pub fn remove_tab(workspaces: &[Workspace], tab_id: u64) -> Vec<Workspace> {
     let mut out = workspaces.to_vec();
     let Some(i) = find_workspace(&out, tab_id) else { return out };
     out[i].tabs.retain(|&id| id != tab_id);
-    if out[i].tabs.len() <= 1 {
+    if out[i].tabs.is_empty() {
         out.remove(i);
     } else if out[i].active >= out[i].tabs.len() {
         out[i].active = out[i].tabs.len() - 1;
     }
+    out
+}
+
+/// Crea un workspace nuevo con una sola pestaña (ya existente en `tab_id`),
+/// llamado "Espacio N" con el siguiente N libre, y lo agrega al final.
+pub fn create_with_tab(workspaces: &[Workspace], tab_id: u64) -> Vec<Workspace> {
+    let mut out = workspaces.to_vec();
+    let id = out.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+    out.push(Workspace { id, name: next_name(&out), color: None, tabs: vec![tab_id], active: 0 });
     out
 }
 
@@ -62,8 +71,8 @@ pub fn ungroup(workspaces: &[Workspace], wi: usize) -> Vec<Workspace> {
 ///
 /// - Si la destino está suelta, crea un workspace nuevo `[target, dragged]`.
 /// - Si la destino pertenece a uno, agrega la arrastrada al final.
-/// - Si la arrastrada venía de otro workspace que se queda con 1 pestaña,
-///   ese workspace se disuelve.
+/// - Si la arrastrada venía de otro workspace que se queda vacío, ese
+///   workspace se elimina.
 pub fn group(
     tab_ids: &[u64],
     workspaces: &[Workspace],
@@ -84,7 +93,7 @@ pub fn group(
     }
     if let Some(dw) = dragged_ws {
         out[dw].tabs.retain(|&id| id != dragged_id);
-        if out[dw].tabs.len() <= 1 {
+        if out[dw].tabs.is_empty() {
             out.remove(dw);
         } else if out[dw].active >= out[dw].tabs.len() {
             out[dw].active = out[dw].tabs.len() - 1;
@@ -182,7 +191,7 @@ pub fn sidebar_items(tab_ids: &[u64], workspaces: &[Workspace]) -> Vec<Item> {
         if let Some(wi) = find_workspace(workspaces, id) {
             let w = &workspaces[wi];
             let ids: Vec<u64> = w.tabs.iter().copied().filter(|t| tab_ids.contains(t)).collect();
-            if ids.len() >= 2 {
+            if !ids.is_empty() {
                 seen.extend(ids.iter().copied());
                 items.push(Item { tab_ids: ids, workspace: Some(wi) });
             } else {
@@ -207,7 +216,7 @@ pub fn to_saved(tab_ids: &[u64], workspaces: &[Workspace]) -> Vec<SavedWorkspace
                 .iter()
                 .filter_map(|id| tab_ids.iter().position(|t| t == id))
                 .collect();
-            if tab_indices.len() < 2 {
+            if tab_indices.is_empty() {
                 return None;
             }
             let active = w.active.min(tab_indices.len() - 1);
@@ -221,8 +230,8 @@ pub fn to_saved(tab_ids: &[u64], workspaces: &[Workspace]) -> Vec<SavedWorkspace
         .collect()
 }
 
-/// Workspaces leídos de `session.json`. Índices inválidos o grupos con menos
-/// de dos pestañas se descartan para no romper sesiones anteriores.
+/// Workspaces leídos de `session.json`. Índices inválidos o grupos sin
+/// pestañas se descartan para no romper sesiones anteriores.
 pub fn from_saved(saved: &[SavedWorkspace], tab_ids: &[u64]) -> Vec<Workspace> {
     saved
         .iter()
@@ -232,7 +241,7 @@ pub fn from_saved(saved: &[SavedWorkspace], tab_ids: &[u64]) -> Vec<Workspace> {
                 .iter()
                 .filter_map(|&i| tab_ids.get(i).copied())
                 .collect();
-            if tabs.len() < 2 {
+            if tabs.is_empty() {
                 return None;
             }
             let active = s.active.min(tabs.len() - 1);
@@ -273,14 +282,19 @@ mod tests {
     }
 
     #[test]
-    fn agrupar_agrega_al_workspace_destino_y_disuelve_el_origen() {
+    fn agrupar_agrega_al_workspace_destino_y_conserva_el_origen_con_una() {
         let ids = [1, 2, 3, 4, 5];
         let mut out = group(&ids, &[], 2, 1); // [1,2]
         out = group(&ids, &out, 4, 3); // [3,4]
-        out = group(&ids, &out, 4, 1); // 4 sale de [3,4] (se disuelve) y entra en [1,2]
-        assert_eq!(out.len(), 1);
+        out = group(&ids, &out, 4, 1); // 4 sale de [3,4] (queda [3]) y entra en [1,2]
+        assert_eq!(out.len(), 2);
         assert_eq!(out[0].tabs, vec![1, 2, 4]);
         assert_eq!(out[0].active, 2);
+        assert_eq!(out[1].tabs, vec![3]);
+        // Si el origen queda vacío, sí se elimina.
+        let out = group(&ids, &out, 3, 5);
+        assert!(out.iter().all(|w| !w.tabs.is_empty()));
+        assert_eq!(out.len(), 2);
     }
 
     #[test]
@@ -292,10 +306,13 @@ mod tests {
     }
 
     #[test]
-    fn cerrar_o_sacar_pestana_disuelve_grupos_pequenos() {
+    fn cerrar_o_sacar_pestana_solo_elimina_workspaces_vacios() {
         let w = vec![ws(1, &[1, 2]), ws(2, &[3, 4, 5])];
         let out = remove_tab(&w, 1);
-        assert_eq!(out.len(), 1); // queda 1 en el grupo → se disuelve
+        assert_eq!(out.len(), 2); // queda 1 en el grupo → se conserva
+        assert_eq!(out[0].tabs, vec![2]);
+        let out = remove_tab(&out, 2);
+        assert_eq!(out.len(), 1); // queda con 0 → se elimina
         assert_eq!(out[0].tabs, vec![3, 4, 5]);
         let out = remove_tab(&w, 3);
         assert_eq!(out.len(), 2);
@@ -308,12 +325,14 @@ mod tests {
     fn sacar_y_mover_entre_workspaces() {
         let w = vec![ws(1, &[1, 2]), ws(2, &[3, 4])];
         let out = move_to_workspace(&w, 2, Some(1));
-        assert_eq!(out.len(), 1); // el workspace 1 se disuelve al quedar con 1
-        assert_eq!(out[0].tabs, vec![3, 4, 2]);
-        assert_eq!(out[0].active, 2);
+        assert_eq!(out.len(), 2); // el workspace 1 se queda con 1 pestaña
+        assert_eq!(out[0].tabs, vec![1]);
+        assert_eq!(out[1].tabs, vec![3, 4, 2]);
+        assert_eq!(out[1].active, 2);
         let out = move_to_workspace(&w, 2, None);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].tabs, vec![3, 4]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].tabs, vec![1]);
+        assert_eq!(out[1].tabs, vec![3, 4]);
     }
 
     #[test]
@@ -359,6 +378,31 @@ mod tests {
         // Un session.json sin el campo workspaces equivale a una lista vacía.
         assert!(from_saved(&[], &ids).is_empty());
         // Índices fuera de rango se descartan.
-        assert!(from_saved(&[SavedWorkspace { tab_indices: vec![0, 99], ..Default::default() }], &ids).is_empty());
+        assert!(from_saved(&[SavedWorkspace { tab_indices: vec![99], ..Default::default() }], &ids).is_empty());
+        // Un workspace de una sola pestaña sobrevive al roundtrip.
+        let single = create_with_tab(&[], 20);
+        let back = from_saved(&to_saved(&ids, &single), &ids);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].tabs, vec![20]);
+    }
+
+    #[test]
+    fn crear_workspace_con_una_pestana_usa_el_siguiente_nombre_libre() {
+        let w = create_with_tab(&[], 7);
+        assert_eq!(w[0].name, "Espacio 1");
+        assert_eq!(w[0].tabs, vec![7]);
+        let w = create_with_tab(&w, 8);
+        assert_eq!(w[1].name, "Espacio 2");
+        assert_ne!(w[0].id, w[1].id);
+        let mut w2 = w.clone();
+        w2.remove(0);
+        assert_eq!(create_with_tab(&w2, 9)[1].name, "Espacio 1");
+    }
+
+    #[test]
+    fn sidebar_items_muestra_workspace_de_una_pestana() {
+        let items = sidebar_items(&[1, 2], &[ws(1, &[2])]);
+        assert_eq!(items[1].workspace, Some(0));
+        assert_eq!(items[1].tab_ids, vec![2]);
     }
 }

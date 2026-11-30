@@ -843,7 +843,7 @@ impl App {
         let next = crate::workspaces::group(&ids, &self.workspaces, dragged_id, target_id);
         if next != self.workspaces {
             self.workspaces = next;
-            self.workspaces.retain(|w| w.tabs.len() >= 2);
+            self.workspaces.retain(|w| !w.tabs.is_empty());
             self.mark_dirty();
         }
     }
@@ -857,7 +857,7 @@ impl App {
         self.mark_dirty();
     }
 
-    /// Saca una pestaña de su workspace (si el grupo se queda con una, se disuelve).
+    /// Saca una pestaña de su workspace (si el workspace se queda vacío, se elimina).
     pub fn remove_from_workspace(&mut self, tab_id: u64) {
         self.workspaces = crate::workspaces::remove_tab(&self.workspaces, tab_id);
         self.mark_dirty();
