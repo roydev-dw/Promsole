@@ -67,7 +67,7 @@ Necesitas Rust estable. Ejecuta `cargo build --release` y después `./bundle.sh`
 
 Promsole puede recibir órdenes de Claude Code (u otro programa) para abrir pestañas, ejecutar comandos y leer su salida, con `promsole ctl …`. Dentro de cada pestaña de Promsole, la variable `PROMSOLE_CLI` apunta al binario y `PROMSOLE_CONTROL` al archivo de conexión.
 
-Para instalar la skill en Claude Code:
+Para instalar la skill en Claude Code, abre **Configuración → Funciones → Claude Code** y pulsa **Instalar** (ahí mismo ves si está instalada o desactualizada y puedes actualizarla). También se puede desde la terminal:
 
 ```sh
 /Applications/Promsole.app/Contents/MacOS/promsole ctl install-skill
