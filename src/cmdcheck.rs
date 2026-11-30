@@ -7,7 +7,8 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command as ProcCommand, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock, RwLock};
@@ -19,6 +20,9 @@ use std::os::unix::fs::PermissionsExt;
 /// Caducidad del índice (s): cubre instalaciones nuevas sin recargar en cada tecla.
 const REFRESH: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// PATHEXT que usa Windows cuando la variable de entorno no está definida.
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.PS1";
 
 /// Tipo de fragmento de la línea de comandos.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,6 +54,29 @@ const BUILTINS: &[&str] = &[
     "while", "zstyle", "[", "[[", "]]",
 ];
 
+/// Builtins de `cmd.exe`, cmdlets de PowerShell y sus alias. En Windows se
+/// resaltan aunque no exista un fichero con ese nombre en el PATH.
+const WINDOWS_BUILTINS: &[&str] = &[
+    "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase",
+    "exit", "goto", "md", "mkdir", "move", "path", "pause", "popd", "prompt", "pushd", "rd",
+    "ren", "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type",
+    "ver", "verify", "vol", "where",
+    // Nombres comunes de Unix también disponibles en shells de Windows.
+    "ls", "cat", "rm", "clear", "pwd", "cp", "mv",
+    // PowerShell: cmdlets y alias cortos.
+    "Get-ChildItem", "Set-Location", "Get-Content", "Write-Host", "Get-Command", "Start-Process",
+    "New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Test-Path", "Get-Location",
+    "Set-Content", "Add-Content", "Select-String", "ForEach-Object", "Where-Object",
+    "Sort-Object", "Write-Output", "Resolve-Path",
+    "ni", "gci", "sl", "gc", "gcm", "gl", "sp", "mi", "ri",
+];
+
+/// En Windows los comandos se comparan sin distinción de mayúsculas. En Unix
+/// se conserva el nombre tal cual (los comandos sí son sensibles a mayúsculas).
+fn norm_name(s: &str) -> String {
+    if cfg!(windows) { s.to_ascii_lowercase() } else { s.to_string() }
+}
+
 /// Prefijos que se colorean como comando pero NO consumen el slot del comando
 /// real: `sudo npm`, `env FOO=1 npm`, `time npm`, …
 const PREFIXES: &[&str] = &["sudo", "env", "time", "nohup", "exec", "command"];
@@ -61,80 +88,128 @@ struct CommandIndex {
 
 impl CommandIndex {
     fn builtins_only() -> Self {
+        let mut names: Vec<&str> = BUILTINS.to_vec();
+        if cfg!(windows) {
+            names.extend(WINDOWS_BUILTINS);
+        }
         Self {
-            names: BUILTINS.iter().map(|s| s.to_string()).collect(),
+            names: names.into_iter().map(norm_name).collect(),
             built_at: Instant::now(),
         }
     }
 
     fn load() -> Self {
         let mut idx = Self::builtins_only();
-        let mut dirs: Vec<String> = path_dirs(std::env::var("PATH").ok().as_deref());
+        let mut dirs: Vec<PathBuf> = path_dirs(std::env::var("PATH").ok().as_deref());
         if let Some(home) = dirs::home_dir() {
-            let h = home.to_string_lossy();
             for extra in ["local/bin", "bun/bin", "Library/pnpm", "local/share/pnpm"] {
-                dirs.push(format!("{h}/{extra}"));
+                dirs.push(home.join(extra));
             }
             // nvm: todas las versiones instaladas + la que apunta `default`.
             if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
                 for e in rd.flatten() {
-                    dirs.push(e.path().join("bin").to_string_lossy().to_string());
+                    dirs.push(e.path().join("bin"));
                 }
             }
             if let Ok(v) = std::fs::read_to_string(home.join(".nvm/alias/default")) {
                 let v = v.trim();
                 if !v.is_empty() {
-                    dirs.push(home.join(".nvm/versions/node").join(v).join("bin").to_string_lossy().to_string());
+                    dirs.push(home.join(".nvm/versions/node").join(v).join("bin"));
                 }
             }
         }
-        dirs.push("/opt/homebrew/bin".into());
-        dirs.push("/usr/local/bin".into());
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
         for var in ["PNPM_HOME", "NVM_BIN", "BUN_INSTALL_BIN"] {
             if let Ok(v) = std::env::var(var) {
-                dirs.push(v);
+                dirs.push(PathBuf::from(v));
             }
         }
 
-        // Un shell interactivo da el PATH real y alias/funciones del usuario.
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-        let zsh = shell.rsplit('/').next().is_some_and(|s| s.contains("zsh"));
-        let script = if zsh {
-            "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; print -l ${(k)functions} | sed 's/^/__TS_NAME__/'"
-        } else {
-            "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; declare -F | awk '{print \"__TS_NAME__\" $3}'"
-        };
-        if let Some(out) = probe_shell(&shell, script) {
-            for line in out.lines() {
-                if let Some(p) = line.strip_prefix("__TS_PATH__") {
-                    dirs.extend(path_dirs(Some(p)));
-                } else if let Some(n) = line.strip_prefix("__TS_NAME__") {
-                    let n = n.trim();
-                    if !n.is_empty() {
-                        idx.names.insert(n.to_string());
+        #[cfg(not(windows))]
+        {
+            // Un shell interactivo da el PATH real y alias/funciones del usuario.
+            // En Windows no hay `$SHELL -ilc`: se usa directamente PATH/PATHEXT.
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+            let zsh = shell.rsplit('/').next().is_some_and(|s| s.contains("zsh"));
+            let script = if zsh {
+                "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; print -l ${(k)functions} | sed 's/^/__TS_NAME__/'"
+            } else {
+                "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; declare -F | awk '{print \"__TS_NAME__\" $3}'"
+            };
+            if let Some(out) = probe_shell(&shell, script) {
+                for line in out.lines() {
+                    if let Some(p) = line.strip_prefix("__TS_PATH__") {
+                        dirs.extend(path_dirs(Some(p)));
+                    } else if let Some(n) = line.strip_prefix("__TS_NAME__") {
+                        let n = n.trim();
+                        if !n.is_empty() {
+                            idx.names.insert(norm_name(n));
+                        }
                     }
                 }
             }
         }
 
-        for dir in dirs {
-            collect_executables(Path::new(&dir), &mut idx.names);
+        // PATHEXT vacío en Unix: cualquier archivo con bit de ejecución cuenta.
+        let pathext = if cfg!(windows) {
+            std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.to_string())
+        } else {
+            String::new()
+        };
+        let joined = std::env::join_paths(&dirs)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for name in executables_in(&joined, &pathext, list_executable_names) {
+            idx.names.insert(norm_name(&name));
         }
         idx.built_at = Instant::now();
         idx
     }
 }
 
-fn path_dirs(path: Option<&str>) -> Vec<String> {
-    path.unwrap_or_default()
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
+/// Divide un PATH en directorios. Windows usa ';' (las unidades ya usan ':')
+/// y Unix ':'. Detectar ';' también permite simular un PATH de Windows en
+/// cualquier sistema. Las comillas dobles protegen ';' dentro de una entrada,
+/// igual que hace `std::env::split_paths` en Windows.
+fn split_path_var(v: &str) -> Vec<PathBuf> {
+    if cfg!(windows) || !v.contains(';') {
+        // En el sistema real, split_paths ya usa el separador correcto (';' en
+        // Windows, ':' en Unix) y respeta las comillas de las entradas.
+        return std::env::split_paths(v)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+    }
+    // Sin `#[cfg]`: permite simular un PATH de Windows en macOS/Linux (tests).
+    {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut quoted = false;
+        for ch in v.chars() {
+            match ch {
+                '"' => quoted = !quoted,
+                ';' if !quoted => {
+                    if !cur.is_empty() {
+                        out.push(PathBuf::from(std::mem::take(&mut cur)));
+                    }
+                }
+                _ => cur.push(ch),
+            }
+        }
+        if !cur.is_empty() {
+            out.push(PathBuf::from(cur));
+        }
+        out
+    }
+}
+
+fn path_dirs(path: Option<&str>) -> Vec<PathBuf> {
+    split_path_var(path.unwrap_or_default())
 }
 
 /// Ejecuta `$SHELL -ilc <script>` con un tope de 3 s y devuelve stdout.
 /// Se usa en un hilo de fondo: un `.zshrc` lento no bloquea la interfaz.
+#[cfg(not(windows))]
 fn probe_shell(shell: &str, script: &str) -> Option<String> {
     let child = ProcCommand::new(shell)
         .arg("-ilc")
@@ -172,15 +247,59 @@ fn is_executable(md: &std::fs::Metadata) -> bool {
     }
 }
 
-fn collect_executables(dir: &Path, names: &mut HashSet<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
+/// Nombres de fichero ejecutables de un directorio. La E/S se aísla aquí para
+/// que `executables_in` sea una función pura y se pueda probar con un PATH
+/// simulado. En Windows `is_executable` acepta todos los ficheros; el filtro
+/// por PATHEXT se aplica después.
+fn list_executable_names(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
         // `metadata()` del DirEntry no sigue symlinks; los binarios suelen serlos.
-        let Ok(md) = std::fs::metadata(entry.path()) else { continue };
-        if is_executable(&md) {
-            names.insert(entry.file_name().to_string_lossy().to_string());
+        .filter(|e| std::fs::metadata(e.path()).map(|m| is_executable(&m)).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Índice portable de ejecutables a partir de un PATH y su PATHEXT.
+///
+/// - `path_var` se divide con `;` (Windows) o `:` (Unix) según corresponda.
+/// - `pathext` es una lista de extensiones separada por `;`; vacía significa
+///   "aceptar todos los nombres" (Unix, donde no hay extensión de ejecutable).
+/// - La comparación de extensiones ignora mayúsculas (`git.EXE` cuenta).
+/// - El nombre devuelto NO incluye la extensión (`npm.cmd` -> `npm`).
+///
+/// No tiene `#[cfg]`: la misma lógica se prueba en cualquier sistema.
+fn executables_in(
+    path_var: &str,
+    pathext: &str,
+    list_dir: impl Fn(&Path) -> Vec<String>,
+) -> HashSet<String> {
+    let exts: Vec<String> = pathext
+        .split([';', ':'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let s = s.to_ascii_lowercase();
+            if s.starts_with('.') { s } else { format!(".{s}") }
+        })
+        .collect();
+    let mut out = HashSet::new();
+    for dir in split_path_var(path_var) {
+        for name in list_dir(&dir) {
+            if exts.is_empty() {
+                out.insert(name);
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if let Some(ext) = exts.iter().find(|ext| lower.ends_with(ext.as_str())) {
+                let stem = &name[..name.len() - ext.len()];
+                if !stem.is_empty() {
+                    out.insert(stem.to_string());
+                }
+            }
         }
     }
+    out
 }
 
 fn expand_tilde(word: &str) -> String {
@@ -246,12 +365,13 @@ pub fn exists(word: &str, cwd: &Path) -> bool {
     if word.is_empty() {
         return false;
     }
-    if word.contains('/') || word.starts_with('.') || word.starts_with('~') {
+    // En Windows las rutas usan '\\': también deben resolverse como rutas.
+    if word.contains('/') || word.contains('\\') || word.starts_with('.') || word.starts_with('~') {
         return path_exists(word, cwd);
     }
     index()
         .read()
-        .map_or(false, |g| g.as_ref().map_or(false, |i| i.names.contains(word)))
+        .map_or(false, |g| g.as_ref().map_or(false, |i| i.names.contains(&norm_name(word))))
 }
 
 // ---------------------------------------------------------------- tokenizer
@@ -500,5 +620,44 @@ mod tests {
             assert_eq!(v.iter().find(|(s, _)| *s == name).map(|(_, k)| *k), Some(Kind::Plain));
         }
         assert!(!v.iter().any(|(_, k)| *k == Kind::CommandMissing));
+    }
+
+    #[test]
+    fn indice_windows_con_pathext() {
+        // PATH de Windows simulado: ';' separa (las unidades usan ':').
+        let names = executables_in(
+            r"C:\Program Files\nodejs;C:\Users\me\AppData\Roaming\npm;C:\Windows",
+            DEFAULT_PATHEXT,
+            |dir| {
+                let d = dir.to_string_lossy();
+                if d.contains("nodejs") {
+                    vec!["node.exe".into(), "npm.cmd".into()]
+                } else if d.contains("Roaming") {
+                    vec!["git.EXE".into(), "leer.txt".into()]
+                } else {
+                    vec![]
+                }
+            },
+        );
+        for n in ["node", "npm", "git"] {
+            assert!(names.contains(n), "{n} debería estar en {names:?}");
+        }
+        assert!(!names.contains("leer"), "leer.txt no es ejecutable: {names:?}");
+        assert!(!names.contains("leer.txt"));
+        assert_eq!(names.len(), 3, "npm.cmd/node.exe/git.EXE: {names:?}");
+    }
+
+    #[test]
+    fn indice_sin_pathext_acepta_todos_los_nombres() {
+        // Unix: los ejecutables no llevan extensión, PATHEXT vacío los acepta.
+        let names = executables_in("/usr/local/bin", "", |_| vec!["node".into(), "git".into()]);
+        assert_eq!(names, HashSet::from(["node".to_string(), "git".to_string()]));
+    }
+
+    #[test]
+    fn path_windows_respeta_punto_y_coma_entre_comillas() {
+        let dirs = split_path_var(r#"C:\a;"C:\b;c";C:\d"#);
+        assert_eq!(dirs.len(), 3, "{dirs:?}");
+        assert_eq!(dirs[1], PathBuf::from(r"C:\b;c"));
     }
 }

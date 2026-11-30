@@ -399,25 +399,31 @@ pub fn dir_enter_action(browse_dir: &Path, entries: &[DirEntry], sel: usize, go:
 }
 
 /// Ruta para el título del Prompt: la casa se acorta a `~`.
+/// La salida usa siempre `/` (separador consistente) aunque en Windows `Path`
+/// construya las rutas con `\\`: así el título es idéntico en ambos sistemas.
 pub fn short_dir_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
     if let Some(home) = dirs::home_dir() {
-        let home = home.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(home.as_ref()) {
-            if rest.is_empty() {
+        if let Ok(rest) = path.strip_prefix(&home) {
+            if rest.as_os_str().is_empty() {
                 return "~".to_string();
             }
-            if rest.starts_with('/') {
-                return format!("~{rest}");
+            let parts: Vec<String> = rest
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return format!("~/{}", parts.join("/"));
             }
         }
     }
-    text.to_string()
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// "…/backend/proyecto" cuando la ruta tiene más de tres componentes.
+/// Acepta ambos separadores para que también acorte rutas de Windows.
 pub fn short_chip_path(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     if parts.len() > 3 {
         format!("…/{}", parts[parts.len() - 2..].join("/"))
     } else {
@@ -1483,14 +1489,19 @@ mod tests {
     fn chip_path_truncates_after_three_components() {
         assert_eq!(short_chip_path("~/Desktop/terminal-studio"), "~/Desktop/terminal-studio");
         assert_eq!(short_chip_path("~/Proyectos/backend/acme-phones"), "…/backend/acme-phones");
+        // Las rutas de Windows usan '\\' y también deben acortarse.
+        assert_eq!(short_chip_path("C:\\Users\\me\\proyectos\\frontend"), "…/proyectos/frontend");
     }
 
     #[test]
     fn navegacion_entra_y_sube_sin_salir_de_la_raiz() {
         let root = Path::new("/");
         assert_eq!(nav_parent(root), root);
-        assert_eq!(nav_parent(Path::new("/a/b")), PathBuf::from("/a"));
-        assert_eq!(nav_enter(Path::new("/a"), "hijos"), PathBuf::from("/a/hijos"));
+        // Construir los esperados con `join` evita mezclar '/' y '\\' en Windows.
+        let a = Path::new("/a");
+        let ab = a.join("b");
+        assert_eq!(nav_parent(&ab), a.to_path_buf());
+        assert_eq!(nav_enter(a, "hijos"), a.join("hijos"));
     }
 
     #[test]
@@ -1517,6 +1528,8 @@ mod tests {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         assert_eq!(short_dir_path(&home), "~");
         assert_eq!(short_dir_path(&home.join("proyectos").join("Frontend")), "~/proyectos/Frontend");
+        // Fuera de la casa, separador consistente aunque la ruta traiga '\\'.
+        assert_eq!(short_dir_path(Path::new("C:\\Users\\otro\\proyectos")), "C:/Users/otro/proyectos");
     }
 
     #[test]
