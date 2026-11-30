@@ -294,6 +294,8 @@ pub struct App {
     window: Option<SavedWindow>,
     applied_font: f32,
     pub input_anchor: Option<egui::Rect>,
+    /// Borde inferior del área de bloques del panel enfocado (sobre el separador del input).
+    pub blocks_bottom: Option<f32>,
     pub cursor_to_end: bool,
     /// Rectángulos de los chips del panel enfocado, para anclar los popups.
     pub chip_anchors: HashMap<PickerKind, egui::Rect>,
@@ -387,6 +389,7 @@ impl App {
             window: None,
             applied_font: 0.0,
             input_anchor: None,
+            blocks_bottom: None,
             cursor_to_end: false,
             chip_anchors: HashMap::new(),
             picker_rect: None,

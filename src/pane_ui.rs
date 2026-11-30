@@ -1615,6 +1615,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
     // no se dibuja el editor; así los overlays nunca usan un rect viejo.
     if focused {
         app.input_anchor = Some(edit_rect.unwrap_or(status_rect));
+        app.blocks_bottom = Some(blocks_bottom);
     }
 
     // Keep the pty sized to what is actually visible: the running block's

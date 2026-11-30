@@ -374,21 +374,18 @@ enum Click {
 fn pill(
     ui: &mut egui::Ui,
     app: &App,
-    x: f32,
-    y: f32,
+    r: Rect,
     label: &str,
     primary: bool,
     id: &str,
-) -> (Rect, bool) {
+) -> bool {
     let th = &app.theme;
     let font = app.ui_font(-1.0);
     let color = if primary {
-        widgets::readable_on(th.accent, Color32::WHITE)
+        widgets::readable_on(th.accent, th.background)
     } else {
         th.foreground
     };
-    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color).size().x + 20.0;
-    let r = Rect::from_min_size(Pos2::new(x, y), vec2(w, 26.0));
     let resp = ui
         .interact(r, Id::new(("update_toast", id)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -405,36 +402,56 @@ fn pill(
             .rect_stroke(r, 6.0, Stroke::new(1.0, th.border()), StrokeKind::Inside);
     }
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, color);
-    (r, resp.clicked())
+    resp.clicked()
 }
 
-/// Dibuja el aviso flotante abajo a la derecha del área principal.
+/// Dibuja el aviso flotante abajo a la derecha del área de bloques, sobre el
+/// separador del input.
 pub fn toast(app: &mut App, ctx: &egui::Context) {
     let Some(rel) = app.updates.visible().cloned() else { return };
     let started = app.updates.update_started;
     let th = app.theme.clone();
-    let width = 340.0_f32.min((app.main_rect.width() - 24.0).max(200.0));
-    let pad = vec2(widgets::FLOAT_INNER_PAD_X, widgets::FLOAT_INNER_PAD_Y + 2.0);
+    const MARGIN: f32 = 16.0;
+    const PAD: f32 = 16.0;
+    const BTN_H: f32 = 26.0;
+    const BTN_GAP: f32 = 8.0;
+    let width = 340.0_f32.min((app.main_rect.width() - 2.0 * MARGIN).max(200.0));
     let title_font = app.ui_bold(0.0);
     let sub_font = app.ui_font(-1.0);
     let title = format!("Promsole {} disponible", rel.version);
     let sub = if started {
         "Cuando termine, cierra y vuelve a abrir Promsole".to_string()
     } else {
-        format!("Tienes la {CURRENT}")
+        format!("Tienes la versión {CURRENT}")
     };
-    let inner_w = width - pad.x * 2.0;
-    let (title_h, sub_galley) = ctx.fonts_mut(|f| {
+    let inner_w = width - PAD * 2.0;
+    let labels: Vec<(&str, bool, &str, Click)> = if started {
+        vec![("Ver novedades", false, "notes", Click::Notes), ("Cerrar", false, "later", Click::Dismiss)]
+    } else {
+        vec![
+            ("Actualizar", true, "go", Click::Update),
+            ("Ver novedades", false, "notes", Click::Notes),
+            ("Más tarde", false, "later", Click::Dismiss),
+        ]
+    };
+    let (title_h, sub_galley, widths) = ctx.fonts_mut(|f| {
         let t = f.layout_no_wrap(title.clone(), title_font.clone(), th.foreground).size().y;
-        let g = f.layout(sub.clone(), sub_font.clone(), th.muted(), inner_w);
-        (t, g)
+        let g = f.layout(sub.clone(), sub_font.clone(), th.muted(), inner_w - 20.0);
+        let w: Vec<f32> = labels
+            .iter()
+            .map(|(l, ..)| {
+                f.layout_no_wrap(l.to_string(), sub_font.clone(), th.foreground).size().x + 20.0
+            })
+            .collect();
+        (t, g, w)
     });
-    let height = pad.y * 2.0 + title_h + 4.0 + sub_galley.size().y + 12.0 + 26.0;
-    let bottom_gap = if app.settings_selected { 16.0 } else { 52.0 };
-    let pos = Pos2::new(
-        app.main_rect.right() - width - 16.0,
-        app.main_rect.bottom() - bottom_gap - height,
-    );
+    let height = PAD * 2.0 + title_h + 4.0 + sub_galley.size().y + 12.0 + BTN_H;
+    let bottom = app
+        .blocks_bottom
+        .unwrap_or(app.main_rect.bottom() - 52.0)
+        .min(app.main_rect.bottom())
+        - MARGIN;
+    let pos = Pos2::new(app.main_rect.right() - MARGIN - width, bottom - height);
     let mut click = None;
     egui::Area::new(Id::new("update_toast"))
         .order(egui::Order::Foreground)
@@ -443,8 +460,8 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
             let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             widgets::float_shadow(ui.painter(), outer, 6.0);
             let _ = widgets::float_frame(ui, app, outer, None, true);
-            let mut y = outer.top() + pad.y;
-            let x = outer.left() + pad.x;
+            let x = outer.left() + PAD;
+            let mut y = outer.top() + PAD;
             ui.painter().text(
                 Pos2::new(x, y),
                 Align2::LEFT_TOP,
@@ -452,26 +469,34 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
                 title_font.clone(),
                 th.foreground,
             );
+            // x de cerrar, arriba a la derecha (misma acción que «Más tarde»).
+            let close = Rect::from_center_size(
+                Pos2::new(outer.right() - PAD - 7.0, y + title_h / 2.0),
+                vec2(20.0, 20.0),
+            );
+            let cr = ui
+                .interact(close, Id::new(("update_toast", "x")), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let cc = if cr.hovered() { th.foreground } else { th.muted() };
+            let h = 4.0;
+            let st = Stroke::new(1.3, cc);
+            let c = close.center();
+            ui.painter().line_segment([c + vec2(-h, -h), c + vec2(h, h)], st);
+            ui.painter().line_segment([c + vec2(-h, h), c + vec2(h, -h)], st);
+            if cr.clicked() {
+                click = Some(Click::Dismiss);
+            }
             y += title_h + 4.0;
             ui.painter().galley(Pos2::new(x, y), sub_galley.clone(), th.muted());
             y += sub_galley.size().y + 12.0;
-            let mut bx = x;
-            if !started {
-                let (r, c) = pill(ui, app, bx, y, "Actualizar", true, "go");
-                if c {
-                    click = Some(Click::Update);
+            // Botones alineados a la derecha, de derecha a izquierda.
+            let mut right = outer.right() - PAD;
+            for (i, (label, primary, id, action)) in labels.into_iter().enumerate().rev() {
+                let r = Rect::from_min_size(Pos2::new(right - widths[i], y), vec2(widths[i], BTN_H));
+                if pill(ui, app, r, label, primary, id) {
+                    click = Some(action);
                 }
-                bx = r.right() + 8.0;
-            }
-            let (r, c) = pill(ui, app, bx, y, "Ver novedades", false, "notes");
-            if c {
-                click = Some(Click::Notes);
-            }
-            bx = r.right() + 8.0;
-            let label = if started { "Cerrar" } else { "Más tarde" };
-            let (_, c) = pill(ui, app, bx, y, label, false, "later");
-            if c {
-                click = Some(Click::Dismiss);
+                right = r.left() - BTN_GAP;
             }
         });
     match click {
