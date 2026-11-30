@@ -17,8 +17,21 @@ Terminal moderna para macOS inspirada en Warp, con estilo Neovim: bloques de com
 
 ## Instalación
 
-- **Homebrew (pronto):** `brew install --cask roydev-dw/tap/promsole`
-- **Desde el código:** necesitas Rust estable. Ejecuta `cargo build --release` y después `./bundle.sh`, que genera `dist/Promsole.app`.
+### macOS con Homebrew
+
+```sh
+brew install --cask roydev-dw/tap/promsole
+```
+
+El cask descarga el zip del release, instala `Promsole.app` y le quita la cuarentena para que puedas abrirla sin problemas. La app está firmada de forma ad-hoc, no con un certificado de Apple: si la descargas a mano, macOS puede pedirte que la abras desde «Configuración del sistema → Seguridad y privacidad».
+
+### Windows
+
+Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://github.com/roydev-dw/Promsole/releases), descomprímelo y ejecuta `promsole.exe`. Como el instalador no está firmado, es posible que aparezca SmartScreen: elige **Más información → Ejecutar de todas formas**.
+
+### Desde el código
+
+Necesitas Rust estable. Ejecuta `cargo build --release` y después `./bundle.sh`, que genera `dist/Promsole.app`. Si ya tienes un binario (por ejemplo, el universal de macOS), puedes pasarle la ruta con `BIN=ruta/al/binario ./bundle.sh`.
 
 ## Desarrollo
 
