@@ -116,7 +116,7 @@ cargo test
 
 ## Créditos
 
-- Tipografías [Inter](https://rsms.me/inter/) y [JetBrains Mono](https://www.jetbrains.com/lp/mono/), ambas bajo licencia OFL; las licencias están en `assets/fonts/`.
+- Tipografías [Inter](https://rsms.me/inter/) y [JetBrains Mono](https://www.jetbrains.com/lp/mono/), ambas bajo licencia OFL, y los íconos de [Symbols Nerd Font](https://www.nerdfonts.com/) (v3.4.0, licencia MIT), para que Neovim, eza o starship muestren sus íconos sin instalar nada; las licencias están en `assets/fonts/`.
 - Temas importados de [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes), licencia MIT.
 
 ## Licencia

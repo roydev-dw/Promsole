@@ -1,7 +1,8 @@
 //! Fuentes de la interfaz: JetBrains Mono (SIL Open Font License 1.1) como
 //! familia monospace principal — Terminal y UI comparten la misma fuente, como
 //! en Neovim. Inter sigue registrada como proporcional (para respaldos y usos
-//! puntuales), con las fuentes de egui de respaldo para emojis y símbolos.
+//! puntuales), Symbols Nerd Font Mono (MIT) da los íconos de Nerd Font y las
+//! fuentes de egui quedan de respaldo para emojis y símbolos.
 
 use std::sync::Arc;
 
@@ -33,6 +34,57 @@ const APPLE_SYMBOLS: &str = "Apple Symbols";
 /// STIX Two Math cubre ⏺ y ⏵, que Menlo y Apple Symbols no tienen.
 const STIX_MATH: &str = "STIX Two Math";
 const EMOJI_FONTS: [&str; 3] = ["egui-icons", "NotoEmoji-Regular", "emoji-icon-font"];
+/// Symbols Nerd Font Mono v3.4.0 (licencia MIT): sólo íconos (zona de uso
+/// privado de Unicode) para Neovim, eza, starship, etc. Va antes de las
+/// fuentes de egui, que usan esa misma zona para sus propios íconos.
+const NERD_SYMBOLS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
+const NERD: &str = "Symbols Nerd Font Mono";
+/// Ancho de celda de JetBrains Mono, en em.
+const CELL_EM: f32 = 0.6;
+/// Los íconos de Symbols Nerd Font Mono ocupan un cuadrado de 1 em, pero las
+/// filas del terminal se dibujan como texto corrido: un ícono más ancho que
+/// la celda empujaría el resto de la línea. Al cargarla se le cambia
+/// `unitsPerEm` para que todo mida `CELL_EM` (avance de exactamente una
+/// celda), igual que en las fuentes "Nerd Font Mono" ya parchadas.
+const NERD_UPM: u16 = 3413; // 2048 / 0.6
+/// Así quedan del tamaño de una celda, más chicos que en otras terminales:
+/// se agrandan sólo al dibujarlos (no cambia el avance) y se suben para que
+/// queden centrados con las mayúsculas en vez de colgar bajo la línea base.
+const NERD_SCALE: f32 = 1.3;
+const NERD_Y_OFFSET: f32 = -0.03;
+
+/// Copia de una fuente TrueType/OpenType con otro `unitsPerEm` en la tabla
+/// `head`. Los lectores de fuentes no validan sumas de verificación, así que
+/// basta con cambiar esos dos bytes. Si la tabla no aparece, la deja igual.
+fn with_units_per_em(bytes: &[u8], upm: u16) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let num_tables = bytes.get(4..6).map_or(0, |b| u16::from_be_bytes([b[0], b[1]])) as usize;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        let Some(r) = bytes.get(rec..rec + 16) else { break };
+        if &r[0..4] == b"head" {
+            let off = u32::from_be_bytes([r[8], r[9], r[10], r[11]]) as usize + 18;
+            if let Some(slot) = out.get_mut(off..off + 2) {
+                slot.copy_from_slice(&upm.to_be_bytes());
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// `unitsPerEm` que lee de la tabla `head`, para los tests.
+#[cfg(test)]
+fn units_per_em(bytes: &[u8]) -> Option<u16> {
+    let n = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    (0..n).find_map(|i| {
+        let r = &bytes[12 + i * 16..28 + i * 16];
+        (&r[0..4] == b"head").then(|| {
+            let off = u32::from_be_bytes([r[8], r[9], r[10], r[11]]) as usize + 18;
+            u16::from_be_bytes([bytes[off], bytes[off + 1]])
+        })
+    })
+}
 
 /// `FontId` de la familia JetBrains Mono Bold (negrita de UI monoespaciada).
 pub fn mono_bold(size: f32) -> FontId {
@@ -106,7 +158,23 @@ fn definitions() -> FontDefinitions {
             mono.insert(after_hack + i, (*name).to_string());
         }
     }
-    let mono_chain = mono.clone();
+
+    // La Nerd Font va justo después de Hack: antes de los respaldos del
+    // sistema y, sobre todo, antes de las fuentes de egui.
+    let mut nerd = FontData::from_owned(with_units_per_em(NERD_SYMBOLS, NERD_UPM));
+    nerd.tweak.scale = NERD_SCALE;
+    nerd.tweak.y_offset_factor = NERD_Y_OFFSET;
+    fonts.font_data.insert(NERD.into(), Arc::new(nerd));
+    let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+    let at = mono.iter().position(|n| n == HACK).map_or(1, |i| i + 1).min(mono.len());
+    mono.insert(at, NERD.into());
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    let at = prop
+        .iter()
+        .position(|n| EMOJI_FONTS.contains(&n.as_str()))
+        .unwrap_or(prop.len());
+    prop.insert(at, NERD.into());
+    let mono_chain = fonts.families[&FontFamily::Monospace].clone();
 
     // Las fuentes por defecto de egui quedan detrás como respaldo para
     // emojis, símbolos y caracteres que Inter no cubre.
@@ -181,5 +249,31 @@ mod tests {
         }
         assert_eq!(defs.font_data[MENLO].index, 0);
         assert!(defs.font_data[APPLE_SYMBOLS].bytes().len() > 1000);
+    }
+
+    #[test]
+    fn la_nerd_font_va_antes_de_los_emojis() {
+        let defs = definitions();
+        for family in [FontFamily::Monospace, FontFamily::Proportional, FontFamily::Name(MONO_BOLD_FAMILY.into())] {
+            let chain = &defs.families[&family];
+            let nerd = chain.iter().position(|n| n == NERD).expect("Nerd Font en la cadena");
+            let emoji = chain.iter().position(|n| EMOJI_FONTS.contains(&n.as_str())).expect("emoji de egui");
+            assert!(nerd < emoji, "familia {family:?}: {chain:?}");
+        }
+        assert_eq!(defs.families[&FontFamily::Monospace][0], JBM_REGULAR_NAME);
+        assert_eq!(defs.families[&FontFamily::Monospace][2], NERD);
+        assert_eq!(defs.font_data[NERD].tweak.scale, NERD_SCALE);
+    }
+
+    #[test]
+    fn los_iconos_miden_una_celda() {
+        assert_eq!(units_per_em(NERD_SYMBOLS), Some(2048));
+        let patched = with_units_per_em(NERD_SYMBOLS, NERD_UPM);
+        assert_eq!(units_per_em(&patched), Some(NERD_UPM));
+        assert_eq!(patched.len(), NERD_SYMBOLS.len());
+        // Avance de 2048 unidades: con el nuevo unitsPerEm mide una celda.
+        assert!((2048.0 / NERD_UPM as f32 - CELL_EM).abs() < 1e-3);
+        // Sin tabla head (bytes inválidos) no toca nada ni entra en pánico.
+        assert_eq!(with_units_per_em(b"nada", 1), b"nada".to_vec());
     }
 }
