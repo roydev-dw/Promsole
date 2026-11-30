@@ -2609,7 +2609,7 @@ fn input_area(
     let kb = focused && overlay_ok && app.find.is_none();
     let suggestion: Option<String> = if app.settings.autosuggestions {
         app.history
-            .suggest(&app.panes[&id].input)
+            .suggest(&app.panes[&id].input, app.settings.import_shell_history)
             .map(|s| s.to_string())
     } else {
         None
@@ -2641,7 +2641,7 @@ fn input_area(
         let input_now = app.panes[&id].input.clone();
         match &mut app.overlay {
             Overlay::History { selected, .. } => {
-                let n = app.history.search(&input_now).len();
+                let n = app.history.search(&input_now, app.settings.import_shell_history).len();
                 if up && *selected + 1 < n {
                     *selected += 1;
                 }
@@ -2658,7 +2658,7 @@ fn input_area(
                     app.overlay = Overlay::None;
                 }
                 if enter || tab {
-                    if let Some(e) = app.history.search(&input_now).get(sel) {
+                    if let Some(e) = app.history.search(&input_now, app.settings.import_shell_history).get(sel) {
                         let c = e.command.clone();
                         app.panes.get_mut(&id).unwrap().input = c;
                         app.cursor_to_end = true;

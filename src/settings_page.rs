@@ -913,19 +913,32 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
 
     section_heading(ui, th, "Historial");
 
-    let total = app.history.entries.len();
-    let imported = app.history.imported_count();
-    let count_text = if imported > 0 {
-        format!("{total} ({imported} importados)")
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Importar historial de zsh/bash",
+        "Usa los comandos de tu terminal anterior para sugerencias y búsqueda.",
+        |ui| switch(ui, th, &mut s.import_shell_history, Id::new("set_import_history")),
+    );
+
+    let own = app.history.own_count();
+    let count_text = if s.import_shell_history && app.history.imported_count() > 0 {
+        format!(
+            "{} en Promsole · {} importados de {}",
+            thousands(own),
+            thousands(app.history.imported_count()),
+            app.history.imported_shell_label()
+        )
     } else {
-        format!("{total}")
+        format!("{} en Promsole", thousands(own))
     };
     row_with_desc(
         ui,
         app,
         th,
         "Comandos en el historial",
-        "Incluye los comandos importados de tu historial de zsh o bash, para sugerencias y búsqueda.",
+        "Para sugerencias y búsqueda.",
         |ui| {
             ui.label(
                 RichText::new(count_text)
@@ -944,6 +957,26 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
     ) {
         *clear_history = true;
     }
+    if s.import_shell_history {
+        ui.label(
+            RichText::new("Borra todo el historial. No se vuelve a importar de zsh/bash al limpiar; apaga y enciende la opción si quieres traerlo de nuevo.")
+                .font(inter(app, -1.0))
+                .color(th.muted()),
+        );
+    }
+}
+
+/// Miles con punto: 1043 → "1.043".
+fn thousands(n: usize) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn keyboard(ui: &mut Ui, app: &App, th: &Theme) {
@@ -1147,8 +1180,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.show_block_timestamps != app.settings.show_block_timestamps
         || s.separate_prompts != app.settings.separate_prompts
         || s.close_on_exit != app.settings.close_on_exit
+        || s.import_shell_history != app.settings.import_shell_history
         || s.initials != app.settings.initials;
     if changed {
+        if s.import_shell_history && !app.settings.import_shell_history {
+            app.history.reimport_if_missing();
+            app.history_dirty = true;
+        }
         app.settings = s;
         if changed_font || changed_adapt || changed_contrast || changed_line_height {
             app.clear_output_caches();
@@ -1160,5 +1198,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     if clear_history {
         app.do_action(Action::ClearHistory, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests_hist {
+    use super::thousands;
+
+    #[test]
+    fn miles_con_punto() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1043), "1.043");
+        assert_eq!(thousands(1234567), "1.234.567");
     }
 }

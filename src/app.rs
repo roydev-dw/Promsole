@@ -262,7 +262,7 @@ pub struct App {
     pub closed_tabs: Vec<SavedTab>,
     next_id: u64,
     dirty: bool,
-    history_dirty: bool,
+    pub history_dirty: bool,
     last_save: Instant,
     pub pane_rects: HashMap<PaneId, egui::Rect>,
     /// Fracciones de rueda acumuladas por panel (1 celda = 1 línea).
@@ -324,7 +324,7 @@ impl App {
         let readonly = screenshot.is_some() && std::env::var("TS_DATA_DIR").is_err();
         let settings: Settings = load_json(&settings_path());
         let mut history: History = load_json(&history_path());
-        let history_dirty = if !history.imported_shell_history {
+        let history_dirty = if settings.import_shell_history && !history.imported_shell_history {
             history.import_shell_history();
             true
         } else {
@@ -1262,6 +1262,7 @@ impl App {
             cwd,
             git_branch: git,
             ts: chrono::Local::now().timestamp_millis(),
+            source: "promsole".into(),
         });
         self.history_dirty = true;
     }

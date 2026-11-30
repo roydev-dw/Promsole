@@ -609,6 +609,20 @@ pub struct HistEntry {
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub ts: i64,
+    /// Origen: "promsole", "zsh" o "bash". Vacío en historiales antiguos: ahí
+    /// se deduce (sin carpeta ni código de salida = importada).
+    #[serde(default)]
+    pub source: String,
+}
+
+impl HistEntry {
+    pub fn is_imported(&self) -> bool {
+        match self.source.as_str() {
+            "" => self.cwd.is_empty() && self.exit_code.is_none(),
+            "promsole" => false,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -630,35 +644,72 @@ impl History {
         self.entries.push(e);
     }
 
-    /// Cuántas entradas vienen del historial importado de zsh/bash: no tienen
-    /// carpeta ni código de salida, a diferencia de lo ejecutado en Promsole.
+    /// Cuántas entradas vienen del historial importado de zsh/bash.
     pub fn imported_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.cwd.is_empty() && e.exit_code.is_none()).count()
+        self.entries.iter().filter(|e| e.is_imported()).count()
+    }
+
+    /// Entradas generadas en Promsole.
+    pub fn own_count(&self) -> usize {
+        self.entries.len() - self.imported_count()
+    }
+
+    /// Nombre del shell de origen de lo importado: "zsh", "bash" o "zsh/bash"
+    /// (también cuando no se sabe, en historiales antiguos).
+    pub fn imported_shell_label(&self) -> &'static str {
+        let (mut zsh, mut bash) = (false, false);
+        for e in self.entries.iter().filter(|e| e.is_imported()) {
+            match e.source.as_str() {
+                "zsh" => zsh = true,
+                "bash" => bash = true,
+                _ => return "zsh/bash",
+            }
+        }
+        match (zsh, bash) {
+            (true, false) => "zsh",
+            (false, true) => "bash",
+            _ => "zsh/bash",
+        }
+    }
+
+    /// Cantidad visible según la opción de importar.
+    pub fn visible_count(&self, use_imported: bool) -> usize {
+        if use_imported { self.entries.len() } else { self.own_count() }
     }
 
     /// Newest-first matches containing `query` (case-insensitive), one per
-    /// command text.
-    pub fn search(&self, query: &str) -> Vec<&HistEntry> {
+    /// command text. Si `use_imported` es falso se ignoran las importadas.
+    pub fn search(&self, query: &str, use_imported: bool) -> Vec<&HistEntry> {
         let q = query.to_lowercase();
         let mut seen = std::collections::HashSet::new();
         self.entries
             .iter()
             .rev()
+            .filter(|e| use_imported || !e.is_imported())
             .filter(|e| q.is_empty() || e.command.to_lowercase().contains(&q))
             .filter(|e| seen.insert(e.command.as_str()))
             .collect()
     }
 
     /// The newest command that starts with `prefix` and is longer (autosuggestion).
-    pub fn suggest(&self, prefix: &str) -> Option<&str> {
+    pub fn suggest(&self, prefix: &str, use_imported: bool) -> Option<&str> {
         if prefix.is_empty() {
             return None;
         }
         self.entries
             .iter()
             .rev()
+            .filter(|e| use_imported || !e.is_imported())
             .find(|e| e.command.starts_with(prefix) && e.command.len() > prefix.len())
             .map(|e| &e.command[prefix.len()..])
+    }
+
+    /// Vuelve a importar si la opción se enciende y ya no queda nada importado.
+    pub fn reimport_if_missing(&mut self) {
+        if self.imported_count() == 0 {
+            self.imported_shell_history = false;
+            self.import_shell_history();
+        }
     }
 
     /// Bring in the shell's own history once, so the first run isn't empty.
@@ -670,6 +721,7 @@ impl History {
         let Some(home) = dirs::home_dir() else { return };
         let mut imported: Vec<HistEntry> = Vec::new();
         for (file, zsh) in [(".zsh_history", true), (".bash_history", false)] {
+            let source = if zsh { "zsh" } else { "bash" };
             let Ok(bytes) = std::fs::read(home.join(file)) else {
                 continue;
             };
@@ -712,6 +764,7 @@ impl History {
                     cwd: String::new(),
                     git_branch: String::new(),
                     ts,
+                    source: source.into(),
                 });
             }
         }
@@ -778,6 +831,13 @@ pub struct Settings {
     /// definidas reemplazan a las calculadas desde el nombre.
     #[serde(default)]
     pub initials: Option<String>,
+    /// Usar el historial de zsh/bash (sugerencias, búsqueda, contador).
+    #[serde(default = "default_import_shell_history")]
+    pub import_shell_history: bool,
+}
+
+fn default_import_shell_history() -> bool {
+    true
 }
 
 /// Default font size.
@@ -829,6 +889,7 @@ impl Default for Settings {
             separate_prompts: true,
             close_on_exit: true,
             initials: None,
+            import_shell_history: true,
         }
     }
 }
@@ -993,6 +1054,7 @@ mod tests {
             cwd: cwd.into(),
             git_branch: String::new(),
             ts: 0,
+            source: String::new(),
         };
         let mut h = History::default();
         h.entries.push(mk("", None));
@@ -1009,7 +1071,55 @@ mod tests {
             cwd: String::new(),
             git_branch: String::new(),
             ts: 0,
+            source: "promsole".into(),
         }
+    }
+
+    fn imp(c: &str, shell: &str) -> HistEntry {
+        HistEntry { source: shell.into(), ..entry(c) }
+    }
+
+    #[test]
+    fn origen_explicito_y_entradas_antiguas() {
+        let old: HistEntry = serde_json::from_str(r#"{"command":"ls"}"#).unwrap();
+        assert!(old.is_imported(), "sin carpeta ni código = importada");
+        let old_own: HistEntry =
+            serde_json::from_str(r#"{"command":"ls","cwd":"/tmp","exit_code":0}"#).unwrap();
+        assert!(!old_own.is_imported());
+        assert!(!entry("ls").is_imported(), "promsole sin cwd sigue siendo propia");
+        assert!(imp("ls", "zsh").is_imported());
+    }
+
+    #[test]
+    fn contadores_y_etiqueta_de_shell() {
+        let mut h = History::default();
+        h.push(entry("a"));
+        h.push(imp("b", "zsh"));
+        h.push(imp("c", "zsh"));
+        assert_eq!((h.own_count(), h.imported_count()), (1, 2));
+        assert_eq!(h.imported_shell_label(), "zsh");
+        h.push(imp("d", "bash"));
+        assert_eq!(h.imported_shell_label(), "zsh/bash");
+        assert_eq!(h.visible_count(true), 4);
+        assert_eq!(h.visible_count(false), 1);
+    }
+
+    #[test]
+    fn opcion_de_importar_filtra_busqueda_y_sugerencias() {
+        let mut h = History::default();
+        h.push(imp("git status", "zsh"));
+        h.push(entry("git log"));
+        assert_eq!(h.search("git", true).len(), 2);
+        let s: Vec<&str> = h.search("git", false).iter().map(|e| e.command.as_str()).collect();
+        assert_eq!(s, vec!["git log"]);
+        assert_eq!(h.suggest("git s", true), Some("tatus"));
+        assert_eq!(h.suggest("git s", false), None);
+    }
+
+    #[test]
+    fn ajuste_importar_viene_activo_por_defecto() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.import_shell_history);
     }
 
     #[test]
@@ -1054,7 +1164,7 @@ mod tests {
             h.push(entry(c));
         }
         assert_eq!(h.entries.len(), 3); // every run stored
-        let s: Vec<&str> = h.search("").iter().map(|e| e.command.as_str()).collect();
+        let s: Vec<&str> = h.search("", true).iter().map(|e| e.command.as_str()).collect();
         assert_eq!(s, vec!["ls", "pwd"]);
     }
 

@@ -310,7 +310,7 @@ fn history_menu(app: &mut App, ctx: &egui::Context) {
     let input = app.focused_pane().map(|p| p.input.clone()).unwrap_or_default();
     let Overlay::History { selected, .. } = &app.overlay else { return };
     let selected = *selected;
-    let entries: Vec<_> = app.history.search(&input).into_iter().take(500).cloned().collect();
+    let entries: Vec<_> = app.history.search(&input, app.settings.import_shell_history).into_iter().take(500).cloned().collect();
     let (pane, input_top) = menu_anchor(app, ctx);
     let row_h = widgets::float_row_h(ctx, app);
     let overhead = widgets::float_overhead(ctx, app);
