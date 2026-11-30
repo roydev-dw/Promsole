@@ -1,0 +1,141 @@
+#![allow(deprecated, dead_code)]
+//! Promsole: a block-based terminal with tabs and split panes that
+//! keeps its tabs and command history when it's closed.
+
+mod app;
+mod code_regions;
+mod cmdcheck;
+mod context;
+mod fonts;
+mod git;
+mod icons;
+mod model;
+mod mouse;
+mod overlays;
+mod pane_ui;
+mod shell;
+mod settings_page;
+mod sidebar;
+mod stream;
+mod tabstrip;
+mod term;
+mod theme;
+mod titlebar;
+mod widgets;
+mod workspaces;
+
+use std::path::PathBuf;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let screenshot = args
+        .iter()
+        .position(|a| a == "--screenshot")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
+
+    // Modo de depuración: abre una división a la derecha al arrancar.
+    let debug_split = args.iter().any(|a| a == "--split");
+    // Modo de depuración: 3 pestañas con las 2 últimas en un workspace activo.
+    let demo_workspace = args.iter().any(|a| a == "--demo-workspace");
+
+    let debug_picker = args
+        .iter()
+        .position(|a| a == "--open-picker")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| match v.as_str() {
+            "node" => Some(app::PickerKind::Node),
+            "dir" => Some(app::PickerKind::Dir),
+            "branch" => Some(app::PickerKind::Branch),
+            _ => None,
+        });
+
+    // Modo de depuración: abre directamente una sección de Configuración.
+    let open_settings = args
+        .iter()
+        .position(|a| a == "--open-settings")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| match v.as_str() {
+            "cuenta" => Some(app::SettingsPage::Account),
+            "apariencia" => Some(app::SettingsPage::Appearance),
+            "funciones" => Some(app::SettingsPage::Features),
+            "atajos" => Some(app::SettingsPage::Keyboard),
+            "privacidad" => Some(app::SettingsPage::Privacy),
+            "acerca" => Some(app::SettingsPage::About),
+            _ => None,
+        });
+
+    // Modo de depuración: scroll inicial en la página de Configuración (px).
+    let settings_scroll = args
+        .iter()
+        .position(|a| a == "--settings-scroll")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<f32>().ok())
+        .or_else(|| std::env::var("TS_SETTINGS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()));
+
+    let mut run_cmds = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--run" {
+            if let Some(c) = args.get(i + 1) {
+                run_cmds.push(c.clone());
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    let session: model::SavedSession = model::load_json(&model::session_path());
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Promsole")
+        .with_icon(
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))
+                .expect("invalid window icon"),
+        )
+        .with_min_inner_size([480.0, 320.0])
+        .with_inner_size([1100.0, 720.0]);
+    if let Some(w) = session.window.as_ref().filter(|w| w.w > 200.0 && w.h > 150.0) {
+        viewport = viewport.with_inner_size([w.w, w.h]).with_position([w.x, w.y]);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false);
+    }
+    if screenshot.is_some() {
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    if screenshot.is_some() {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_activate_ignoring_other_apps(false);
+        }));
+    }
+
+    eframe::run_native(
+        "Promsole",
+        options,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx);
+            let mut app = app::App::new(cc, screenshot, run_cmds, debug_picker, settings_scroll);
+            if debug_split {
+                app.do_action(app::Action::SplitRight, &cc.egui_ctx);
+            }
+            if demo_workspace {
+                app.demo_workspace(&cc.egui_ctx);
+            }
+            if let Some(page) = open_settings {
+                app.open_settings(page);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

@@ -1,0 +1,47 @@
+# <img src="assets/icon-256.png" width="96" alt=""> Promsole
+
+Terminal moderna para macOS inspirada en Warp, con estilo Neovim: bloques de comandos, pestañas y workspaces, selectores de carpetas, ramas y versiones de Node, 48 temas e interfaz en español. Hecha en Rust con [egui](https://github.com/emilk/egui).
+
+## Funciones
+
+- **Bloques de comandos**: cada comando muestra su carpeta, rama git, hora, duración y código de salida, con historial navegable, búsqueda y sugerencias.
+- **Paneles divididos** con un shell real (zsh o bash) en cada uno; muévete entre ellos con ⌘⌥ + flechas.
+- **Pestañas con nombre y color** propios. Arrastra una pestaña sobre el centro de otra tarjeta de la barra lateral para formar un **workspace**; suéltala en los bordes para reordenar.
+- **Selectores estilo Telescope** para carpetas, ramas y versiones de Node desde los chips de contexto: escribe para filtrar, ↑/↓ para navegar, Enter para elegir y Esc para cerrar.
+- **Resaltado de comandos existentes** en la línea de entrada: builtins, ejecutables, rutas, flags y strings se distinguen por colores.
+- **Sugerencias del historial** con la flecha derecha para aceptarlas, más autocompletado con Tab.
+- **48 temas** (8 propios y 40 importados), con adaptación de los colores de los programas al tema y contraste mínimo configurable.
+- **Mouse en programas de pantalla completa** como Claude Code, vim o htop.
+- **Sesión que vuelve**: al reabrir se recuperan pestañas, paneles, bloques e historial, y se reanuda `claude --continue` si Claude Code estaba corriendo.
+- **Atajos de teclado**: ⌘T nueva pestaña, ⌘D dividir, ⌘P paleta de comandos, ⌘F buscar, ⌘K limpiar bloques, ⌘, configuración y ⌘/ lista de atajos (entre muchos otros).
+
+## Instalación
+
+- **Homebrew (pronto):** `brew install --cask roydev-dw/tap/promsole`
+- **Desde el código:** necesitas Rust estable. Ejecuta `cargo build --release` y después `./bundle.sh`, que genera `dist/Promsole.app`.
+
+## Desarrollo
+
+```sh
+cargo test
+```
+
+### Flags de depuración
+
+- `--screenshot archivo.png`: abre la ventana, dibuja unos 120 cuadros, guarda una captura y se cierra. No sobrescribe la sesión guardada.
+- `--run "comando"`: deja un comando en cola en el primer panel (se puede repetir).
+- `--open-picker node|dir|branch`: abre ese selector automáticamente después de unos 60 cuadros (con `--screenshot` se ve el popup en la imagen).
+- `--open-settings cuenta|apariencia|funciones|atajos|privacidad|acerca`: abre Configuración directamente en esa sección. Ejemplo: `TS_DATA_DIR=/tmp/tsf ./target/release/promsole --screenshot /tmp/tsf/cuenta.png --open-settings cuenta`.
+- `--settings-scroll N` (o `TS_SETTINGS_SCROLL=N`): fija el desplazamiento vertical inicial, en píxeles, del ScrollArea de Configuración (sólo en el primer cuadro). Ejemplo: `TS_DATA_DIR=/tmp/st ./target/release/promsole --open-settings apariencia --settings-scroll 2000 --screenshot /tmp/st/texto.png`.
+- `--split`: divide la pestaña inicial hacia la derecha al arrancar (útil con `--screenshot`).
+- `--demo-workspace`: crea 3 pestañas y agrupa las 2 últimas en un workspace «Espacio 1» activo. Ejemplo: `TS_DATA_DIR=/tmp/wsdemo ./target/release/promsole --demo-workspace --screenshot /tmp/wsdemo/ws.png`. Si ya hay workspaces guardados en esa carpeta de datos, no los duplica.
+- `TS_DATA_DIR=/ruta`: usa otra carpeta de datos.
+
+## Créditos
+
+- Tipografías [Inter](https://rsms.me/inter/) y [JetBrains Mono](https://www.jetbrains.com/lp/mono/), ambas bajo licencia OFL; las licencias están en `assets/fonts/`.
+- Temas importados de [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes), licencia MIT.
+
+## Licencia
+
+MIT. Mira el archivo [LICENSE](LICENSE).

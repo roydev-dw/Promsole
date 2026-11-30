@@ -1,0 +1,807 @@
+//! Vista de configuración a pantalla completa, como una pestaña más de la
+//! barra lateral: título centrado, navegación izquierda y contenido a la derecha.
+//! Toda la página usa Inter (familia proporcional), como en la vista original.
+
+use std::process::Command;
+use std::sync::OnceLock;
+
+use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+
+use crate::app::{ACTIONS, Action, App, SettingsPage};
+use crate::fonts::{medium, semibold};
+use crate::icons;
+use crate::model::{FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_STEP, MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, Settings};
+use crate::shell;
+use crate::theme::{self, Theme};
+use crate::widgets;
+
+const SECTIONS: &[(SettingsPage, &str)] = &[
+    (SettingsPage::Account, "Cuenta"),
+    (SettingsPage::Appearance, "Apariencia"),
+    (SettingsPage::Features, "Funciones"),
+    (SettingsPage::Keyboard, "Atajos de teclado"),
+    (SettingsPage::Privacy, "Privacidad"),
+    (SettingsPage::About, "Acerca de"),
+];
+
+/// Padding vertical de cada fila de ajuste.
+const ROW_PAD_Y: f32 = 10.0;
+
+/// Inter de la página de ajustes: familia proporcional, escalada con la
+/// preferencia de fuente del terminal (~13.5 px con el tamaño por defecto).
+fn inter(app: &App, delta: f32) -> FontId {
+    FontId::proportional((app.settings.font_size + 0.5 + delta).max(9.0))
+}
+
+/// Inter Medium para valores y números de la página de ajustes.
+fn inter_medium(app: &App, delta: f32) -> FontId {
+    medium((app.settings.font_size + 0.5 + delta).max(9.0))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ThemeFilter {
+    Todos,
+    Oscuros,
+    Claros,
+}
+
+/// El host se consulta una sola vez durante toda la sesión.
+fn host() -> String {
+    static HOST: OnceLock<String> = OnceLock::new();
+    HOST.get_or_init(|| {
+        Command::new("hostname")
+            .arg("-s")
+            .output()
+            .ok()
+            .and_then(|o| {
+                if o.status.success() {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if s.is_empty() { None } else { Some(s) }
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "localhost".to_string())
+    })
+    .clone()
+}
+
+fn initials(name: &str) -> String {
+    let out: String = name
+        .split_whitespace()
+        .take(2)
+        .filter_map(|w| w.chars().next())
+        .flat_map(|c| c.to_uppercase().collect::<Vec<_>>())
+        .collect();
+    if out.is_empty() { "U".to_string() } else { out }
+}
+
+/// Interruptor redondeado de 34x18 px. Apagado: pista mezcla de surface y
+/// foreground con borde, perilla del foreground al 80%. Encendido: pista
+/// accent y perilla blanca.
+fn switch(ui: &mut Ui, th: &Theme, on: &mut bool, id: Id) {
+    let (r, resp) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::click());
+    let (bg, knob) = if *on {
+        (th.accent, Color32::WHITE)
+    } else {
+        (theme::mix(th.surface(), th.foreground, 0.18), th.foreground.gamma_multiply(0.8))
+    };
+    ui.painter().rect_filled(r, 9.0, bg);
+    ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, th.border()), egui::StrokeKind::Inside);
+    let knob_x = if *on { r.right() - 9.0 } else { r.left() + 9.0 };
+    ui.painter().circle_filled(pos2(knob_x, r.center().y), 6.0, knob);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let _ = id;
+}
+
+/// Botón real de la página de ajustes: borde de 1 px, radio 6, padding
+/// 6×12 y texto en `color`. El hover tiñe el fondo con un 12 % del color.
+fn settings_button(
+    ui: &mut Ui,
+    th: &Theme,
+    font: FontId,
+    label: &str,
+    color: Color32,
+    id: Id,
+) -> bool {
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), color)
+        .size()
+        .x
+        + 24.0;
+    let height = font.size + 12.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let bg = if resp.hovered() {
+        theme::mix(th.surface(), color, 0.12)
+    } else {
+        theme::mix(th.surface(), th.foreground, 0.03)
+    };
+    ui.painter().rect_filled(r, 6.0, bg);
+    ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, color);
+    let _ = id;
+    resp.clicked()
+}
+
+/// Fila de ajuste: etiqueta arriba, descripción muted debajo (si la hay),
+/// control a la derecha centrado verticalmente y divisor al final de la fila.
+fn row_inner(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    label: &str,
+    desc: Option<&str>,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    let lf = inter(app, 0.0);
+    let df = inter(app, -2.0);
+    // El texto se envuelve antes de la zona del control (190 px + 16 de aire),
+    // así una descripción larga nunca pasa por debajo del interruptor.
+    let text_w = (ui.available_width() - 206.0).max(120.0);
+    let lg = ui.painter().layout(label.to_string(), lf, th.foreground, text_w);
+    let dg = desc.map(|d| ui.painter().layout(d.to_string(), df, th.muted(), text_w));
+    let text_h = lg.size().y + dg.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+    let row_h = (text_h + 2.0 * ROW_PAD_Y).max(44.0); // altura mínima para que el control entre bien
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+    let y = r.top() + ROW_PAD_Y;
+    let lh = lg.size().y;
+    ui.painter().galley(pos2(r.left(), y), lg, th.foreground);
+    if let Some(g) = dg {
+        ui.painter().galley(pos2(r.left(), y + lh + 2.0), g, th.muted());
+    }
+    // Zona del control: 190 px de ancho, borde derecho común en r.right() - 4,
+    // centrada verticalmente en la fila completa.
+    let control_w = 190.0;
+    let control_r = Rect::from_min_max(
+        pos2(r.right() - control_w - 4.0, r.top()),
+        pos2(r.right() - 4.0, r.bottom()),
+    );
+    ui.scope_builder(
+        UiBuilder::new().max_rect(control_r).layout(Layout::right_to_left(Align::Center)),
+        add_control,
+    );
+    ui.painter().hline(r.x_range(), r.bottom() + 1.0, Stroke::new(1.0, th.border()));
+}
+
+fn row(ui: &mut Ui, app: &App, th: &Theme, label: &str, add_control: impl FnOnce(&mut Ui)) {
+    row_inner(ui, app, th, label, None, add_control);
+}
+
+fn row_with_desc(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    label: &str,
+    desc: &str,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    row_inner(ui, app, th, label, Some(desc), add_control);
+}
+
+/// Stepper en cápsula: botones −/+ con el valor en el centro, todo en una
+/// cápsula redondeada. Tipografía Inter en los botones, Inter Medium en el valor.
+fn stepper(ui: &mut Ui, app: &App, th: &Theme, value: &mut f32, min: f32, max: f32, step: f32, id: Id, format: impl Fn(f32) -> String) {
+    let capsule_w = 110.0;
+    let btn_w = 30.0;
+    let (r, _) = ui.allocate_exact_size(vec2(capsule_w, 28.0), Sense::hover());
+    ui.painter().rect_filled(r, 14.0, th.surface2());
+    ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, th.border()), egui::StrokeKind::Inside);
+
+    let minus_r = Rect::from_min_size(r.min, vec2(btn_w, r.height()));
+    let plus_r = Rect::from_min_size(pos2(r.right() - btn_w, r.top()), vec2(btn_w, r.height()));
+    let value_r = Rect::from_min_max(pos2(minus_r.right(), r.top()), pos2(plus_r.left(), r.bottom()));
+
+    let font = inter(app, 0.0);
+    let value_font = inter_medium(app, 0.0);
+
+    // Botón menos
+    let minus_id = id.with("minus");
+    let minus_resp = ui.interact(minus_r, minus_id, Sense::click());
+    if minus_resp.clicked() {
+        *value = (*value - step).max(min);
+    }
+    let minus_bg = if minus_resp.hovered() {
+        theme::mix(th.surface2(), th.foreground, 0.08)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(minus_r, 14.0, minus_bg);
+    ui.painter().text(minus_r.center(), Align2::CENTER_CENTER, "−", font.clone(), th.foreground);
+
+    // Botón más
+    let plus_id = id.with("plus");
+    let plus_resp = ui.interact(plus_r, plus_id, Sense::click());
+    if plus_resp.clicked() {
+        *value = (*value + step).min(max);
+    }
+    let plus_bg = if plus_resp.hovered() {
+        theme::mix(th.surface2(), th.foreground, 0.08)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(plus_r, 14.0, plus_bg);
+    ui.painter().text(plus_r.center(), Align2::CENTER_CENTER, "+", font, th.foreground);
+
+    // Valor centrado
+    ui.painter().text(value_r.center(), Align2::CENTER_CENTER, format(*value), value_font, th.foreground);
+}
+
+/// Buscador de la página de ajustes: el mismo prompt que el resto de la UI,
+/// pero en Inter para no romper la tipografía de Configuración.
+fn settings_search(
+    ui: &mut Ui,
+    app: &App,
+    id: Id,
+    text: &mut String,
+    placeholder: &str,
+    width: f32,
+) -> egui::Response {
+    let th = &app.theme;
+    let font = inter(app, -0.5);
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(40.0), widgets::SEARCH_H), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 2.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "> ",
+        font.clone(),
+        th.accent,
+    );
+    let resp = ui.put(
+        rect,
+        egui::TextEdit::singleline(text)
+            .hint_text(RichText::new(placeholder).color(th.muted()).font(font.clone()))
+            .font(font)
+            .text_color(th.foreground)
+            .frame(
+                egui::Frame::NONE.inner_margin(egui::Margin {
+                    left: widgets::SEARCH_TEXT_X as i8,
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                }),
+            )
+            .align(Align2::LEFT_CENTER)
+            .desired_width(f32::INFINITY)
+            .id(id),
+    );
+    ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, Stroke::new(1.0, th.border()));
+    resp
+}
+
+/// Columna izquierda: buscador y lista de secciones, toda en Inter
+/// (la activa en Inter Medium).
+fn navigation(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    page: SettingsPage,
+    query: &mut String,
+    rect: egui::Rect,
+) -> SettingsPage {
+    ui.painter().rect_filled(rect, 0.0, th.surface());
+    ui.painter().vline(rect.right() + 0.5, rect.y_range(), Stroke::new(1.0, th.border()));
+
+    // Mismos bordes izquierdo/derecho que el buscador: rect ± 12 px.
+    let search_w = (rect.width() - 24.0).max(40.0);
+    let search = Rect::from_min_size(rect.min + vec2(12.0, 14.0), vec2(search_w, widgets::SEARCH_H));
+    ui.scope_builder(UiBuilder::new().max_rect(search), |ui| {
+        settings_search(ui, app, Id::new("settings_search"), query, "Buscar", search_w);
+    });
+
+    let q = query.trim().to_lowercase();
+    let mut y = search.bottom() + 16.0;
+    let mut selected = page;
+    for &(p, label) in SECTIONS {
+        if !q.is_empty() && !label.to_lowercase().contains(&q) {
+            continue;
+        }
+        let r = Rect::from_min_size(pos2(rect.left() + 12.0, y), vec2(rect.width() - 24.0, 30.0));
+        let resp = ui.interact(r, Id::new(("settings_section", label)), Sense::click());
+        let active = p == page;
+        let bg = if active {
+            theme::mix(th.surface(), th.accent, 0.35)
+        } else if resp.hovered() {
+            theme::mix(th.surface(), th.foreground, 0.08)
+        } else {
+            th.surface()
+        };
+        ui.painter().rect_filled(r, 6.0, bg);
+        let color = if active || resp.hovered() {
+            th.foreground
+        } else {
+            theme::mix(th.muted(), th.foreground, 0.35)
+        };
+        let font = if active { inter_medium(app, 0.0) } else { inter(app, 0.0) };
+        ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, label, font, color);
+        if resp.clicked() {
+            selected = p;
+        }
+        y += 34.0;
+    }
+    selected
+}
+
+/// Fila de Cuenta: etiqueta Inter a la izquierda, valor Inter Medium en
+/// foreground a la derecha (mono sólo en rutas/comandos) y botón opcional.
+fn account_row(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    label: &str,
+    value: &str,
+    button: Option<&str>,
+    mono_value: bool,
+) -> bool {
+    let lf = inter(app, 0.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), lf.size + 2.0 * ROW_PAD_Y), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, lf, th.foreground);
+    let value_right = r.right() - 116.0;
+    let value_left = (r.right() - 316.0).max(r.left() + 130.0);
+    let font = if mono_value { app.ui_font(-1.0) } else { inter_medium(app, -0.5) };
+    let shown = widgets::truncate_left(ui.painter(), value, font.clone(), th.foreground, value_right - value_left);
+    let vr = Rect::from_min_max(pos2(value_left, r.top()), pos2(value_right, r.bottom()));
+    let _ = ui.interact(vr, Id::new(("account_value", label)), Sense::hover()).on_hover_text(value);
+    ui.painter().text(pos2(value_right, r.center().y), Align2::RIGHT_CENTER, shown, font, th.foreground);
+    let mut clicked = false;
+    if let Some(caption) = button {
+        let b = Rect::from_min_max(
+            pos2(value_right + 8.0, r.center().y - 11.0),
+            pos2(r.right(), r.center().y + 11.0),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(b).layout(Layout::right_to_left(Align::Center)), |ui| {
+            clicked = settings_button(
+                ui,
+                th,
+                inter(app, -1.0),
+                caption,
+                th.foreground,
+                Id::new(("account_button", label)),
+            );
+        });
+    }
+    ui.painter().hline(r.x_range(), r.bottom() + 1.0, Stroke::new(1.0, th.border()));
+    clicked
+}
+
+fn account(ui: &mut Ui, app: &App, th: &Theme, rect: egui::Rect) {
+    let _ = rect;
+    let name = &app.user_name;
+    let user_host = format!("{}@{}", std::env::var("USER").unwrap_or_else(|_| "usuario".to_string()), host());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
+    let center = pos2(r.left() + 30.0, r.center().y);
+    ui.painter().circle_filled(center, 28.0, theme::mix(th.accent, Color32::BLACK, 0.35));
+    ui.painter().text(center, Align2::CENTER_CENTER, initials(name), semibold(15.0), Color32::WHITE);
+    ui.painter().text(
+        pos2(r.left() + 72.0, r.center().y - 10.0),
+        Align2::LEFT_CENTER,
+        name,
+        inter_medium(app, 3.0),
+        th.foreground,
+    );
+    ui.painter().text(
+        pos2(r.left() + 72.0, r.center().y + 12.0),
+        Align2::LEFT_CENTER,
+        user_host,
+        inter(app, -1.0),
+        th.muted(),
+    );
+    ui.add_space(24.0);
+
+    let ctx = ui.ctx().clone();
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    if account_row(ui, app, th, "Versión", &version, Some("Copiar"), false) {
+        ctx.copy_text(version.clone());
+    }
+    let dir = shell::data_dir().to_string_lossy().into_owned();
+    if account_row(ui, app, th, "Carpeta de datos", &dir, Some("Abrir en Finder"), true) {
+        let _ = Command::new("open").arg(&dir).spawn();
+    }
+    let sh = shell::user_shell();
+    account_row(ui, app, th, "Shell", &sh, None, true);
+}
+
+/// Slider de tamaño de fuente: pista con la parte recorrida en accent y
+/// perilla rellena, sin el aspecto hueco del slider por defecto.
+fn font_slider(ui: &mut Ui, app: &App, th: &Theme, value: &mut f32) {
+    let (r, resp) = ui.allocate_exact_size(vec2(190.0, 28.0), Sense::click_and_drag());
+    let rail = Rect::from_min_max(
+        pos2(r.left() + 6.0, r.center().y - 3.0),
+        pos2(r.right() - 38.0, r.center().y + 3.0),
+    );
+    let t = ((*value - FONT_SIZE_MIN) / (FONT_SIZE_MAX - FONT_SIZE_MIN)).clamp(0.0, 1.0);
+    let knob = pos2(rail.left() + rail.width() * t, rail.center().y);
+    ui.painter().rect_filled(rail, 3.0, theme::mix(th.surface(), th.foreground, 0.14));
+    let filled = Rect::from_min_max(rail.min, pos2(knob.x, rail.max.y));
+    if filled.width() > 0.0 {
+        ui.painter().rect_filled(filled, 3.0, th.accent);
+    }
+    ui.painter().circle_filled(knob, 7.0, th.accent);
+    ui.painter().circle_stroke(knob, 7.0, Stroke::new(1.0, th.foreground));
+    let label = if value.fract() == 0.0 {
+        format!("{}", *value as i32)
+    } else {
+        format!("{}", value)
+    };
+    ui.painter().text(pos2(r.right() - 2.0, r.center().y), Align2::RIGHT_CENTER, label, inter_medium(app, 0.0), th.foreground);
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let nt = ((p.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
+            *value = (FONT_SIZE_MIN + nt * (FONT_SIZE_MAX - FONT_SIZE_MIN))
+                .round()
+                .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        }
+    }
+}
+
+/// Dibuja un encabezado de sección con Inter SemiBold y separación con aire.
+fn section_heading(ui: &mut Ui, th: &Theme, title: &str) {
+    ui.add_space(28.0);
+    ui.label(RichText::new(title).font(semibold(16.0)).color(th.foreground));
+    ui.add_space(4.0);
+    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top() - 4.0, Stroke::new(1.0, th.border()));
+    ui.add_space(8.0);
+}
+
+fn appearance(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    s: &mut Settings,
+    theme_pick: &mut Option<String>,
+    theme_query: &mut String,
+    filter: &mut ThemeFilter,
+) {
+    // --- Tema ---
+    section_heading(ui, th, "Tema");
+    
+    let avail = ui.available_width();
+    settings_search(ui, app, Id::new("themes_search"), theme_query, "Buscar temas…", avail);
+    ui.add_space(8.0);
+    
+    // Filtros en segmentos: Todos · Oscuros · Claros.
+    let gap = 8.0;
+    let seg_w = (avail - gap * 2.0) / 3.0;
+    let seg_row = ui.allocate_exact_size(vec2(avail, 28.0), Sense::hover()).0;
+    for (i, (label, kind)) in [
+        ("Todos", ThemeFilter::Todos),
+        ("Oscuros", ThemeFilter::Oscuros),
+        ("Claros", ThemeFilter::Claros),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = Rect::from_min_size(
+            seg_row.min + vec2((seg_w + gap) * i as f32, 0.0),
+            vec2(seg_w, 28.0),
+        );
+        let active = *filter == kind;
+        let resp = ui.interact(r, Id::new(("theme_filter", i)), Sense::click());
+        let fill = if active {
+            theme::mix(th.surface(), th.accent, 0.30)
+        } else if resp.hovered() {
+            th.surface2()
+        } else {
+            theme::mix(th.surface(), th.foreground, 0.04)
+        };
+        ui.painter().rect_filled(r, 5.0, fill);
+        ui.painter().rect_stroke(
+            r,
+            5.0,
+            Stroke::new(if active { 1.5 } else { 1.0 }, if active { th.accent } else { th.border() }),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            inter(app, 0.0),
+            if active { th.foreground } else { th.muted() },
+        );
+        if resp.clicked() {
+            *filter = kind;
+        }
+    }
+    ui.add_space(16.0);
+
+    let q = theme_query.trim().to_lowercase();
+    let all = theme::themes();
+    let filtered: Vec<&Theme> = all
+        .iter()
+        .filter(|t| {
+            let matches_filter = match filter {
+                ThemeFilter::Todos => true,
+                ThemeFilter::Oscuros => t.dark,
+                ThemeFilter::Claros => !t.dark,
+            };
+            let matches_query = q.is_empty()
+                || t.name.to_lowercase().contains(&q)
+                || theme::display_name(t.name).to_lowercase().contains(&q);
+            matches_filter && matches_query
+        })
+        .collect();
+    if filtered.is_empty() {
+        ui.label(RichText::new("No hay temas que coincidan.").color(th.muted()));
+    }
+    let cols = (avail / 192.0).floor().max(1.0) as usize;
+    let gap = 12.0;
+    let card_w = (avail - gap * (cols - 1) as f32) / cols as f32;
+    for chunk in filtered.chunks(cols) {
+        let (row, _) = ui.allocate_exact_size(vec2(avail, 74.0), Sense::hover());
+        for (k, t) in chunk.iter().enumerate() {
+            let r = Rect::from_min_size(
+                row.min + vec2((card_w + gap) * k as f32, 0.0),
+                vec2(card_w, 74.0),
+            );
+            let resp = ui.interact(r, Id::new(("theme_card", t.name)), Sense::click());
+            ui.painter().rect_filled(r, 6.0, t.background);
+            let selected = t.name == s.theme;
+            let stroke = if selected {
+                Stroke::new(2.0, th.accent)
+            } else {
+                Stroke::new(1.0, th.border())
+            };
+            ui.painter().rect_stroke(r, 6.0, stroke, egui::StrokeKind::Inside);
+            for (n, ci) in [1usize, 2, 3, 4, 5, 6].iter().enumerate() {
+                ui.painter().circle_filled(r.left_top() + vec2(14.0 + n as f32 * 15.0, 18.0), 5.0, t.ansi[*ci]);
+            }
+            ui.painter().text(
+                r.left_bottom() + vec2(10.0, -12.0),
+                Align2::LEFT_CENTER,
+                theme::display_name(t.name),
+                FontId::proportional(12.0),
+                widgets::readable_on(t.background, t.foreground),
+            );
+            if selected {
+                let mark = Rect::from_center_size(r.right_top() + vec2(-12.0, 12.0), vec2(12.0, 12.0));
+                icons::check(ui.painter(), mark, widgets::readable_on(t.background, th.accent), 2.0);
+            }
+            if resp.clicked() {
+                *theme_pick = Some(t.name.to_string());
+            }
+        }
+        ui.add_space(gap);
+    }
+    ui.add_space(20.0);
+
+    // --- Texto ---
+        section_heading(ui, th, "Texto");
+
+        row(ui, app, th, "Tamaño de fuente", |ui| {
+            font_slider(ui, app, th, &mut s.font_size);
+        });
+
+        row_with_desc(ui, app, th, "Interlineado", "Espacio entre líneas de la terminal (1.0 = sin espacio extra).", |ui| {
+            stepper(ui, app, th, &mut s.line_height, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_STEP, Id::new("set_line_height"), |v| format!("{:.2}", v));
+        });
+
+        row_with_desc(ui, app, th, "Contraste mínimo del texto", "Aclara u oscurece el texto de los programas cuando casi no se distingue del fondo. 1.0 desactiva.", |ui| {
+            stepper(ui, app, th, &mut s.min_contrast, MIN_CONTRAST_OFF, MIN_CONTRAST_MAX, MIN_CONTRAST_STEP, Id::new("set_min_contrast"), |v| if v == MIN_CONTRAST_OFF { "Off".to_string() } else { format!("{:.1}", v) });
+        });
+
+        // --- Contenido ---
+        section_heading(ui, th, "Contenido");
+
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "Adaptar los colores de los programas al tema",
+            "Convierte los colores fijos (RGB) de programas como Claude Code a la paleta del tema.",
+            |ui| switch(ui, th, &mut s.adapt_colors, Id::new("set_adapt_colors")),
+        );
+        row(ui, app, th, "Separar preguntas y respuestas", |ui| {
+            switch(ui, th, &mut s.separate_prompts, Id::new("set_separate_prompts"));
+        });
+
+        // --- Bloques ---
+        section_heading(ui, th, "Bloques");
+
+        row(ui, app, th, "Modo compacto", |ui| {
+            switch(ui, th, &mut s.compact_mode, Id::new("set_compact"));
+        });
+        row(ui, app, th, "Mostrar hora y duración en los bloques", |ui| {
+            switch(ui, th, &mut s.show_block_timestamps, Id::new("set_timestamps"));
+        });
+
+        // --- Paneles ---
+        section_heading(ui, th, "Paneles");
+
+        row(ui, app, th, "Atenuar paneles inactivos", |ui| {
+            switch(ui, th, &mut s.dim_inactive_panes, Id::new("set_dim"));
+        });
+    }
+
+fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history: &mut bool) {
+    section_heading(ui, th, "Sesión");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Restaurar ventanas, pestañas y paneles al inicio",
+        "Las pestañas, paneles divididos, sus carpetas y sus bloques vuelven cuando la app se abre de nuevo.",
+        |ui| switch(ui, th, &mut s.restore_session, Id::new("set_restore")),
+    );
+
+    section_heading(ui, th, "Reanudación");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Reanudar Claude Code al volver a abrir",
+        "Si Claude Code estaba corriendo al cerrar, se relanza con claude --continue al abrir de nuevo.",
+        |ui| switch(ui, th, &mut s.resume_claude, Id::new("set_resume_claude")),
+    );
+
+    section_heading(ui, th, "Entrada");
+
+    row(ui, app, th, "Mostrar autocompletado del historial (→ para aceptar)", |ui| {
+        switch(ui, th, &mut s.autosuggestions, Id::new("set_autosuggest"));
+    });
+
+    section_heading(ui, th, "Historial");
+
+    row(ui, app, th, "Comandos guardados", |ui| {
+        ui.label(RichText::new(format!("{}", app.history.entries.len())).font(inter_medium(app, 0.0)).color(th.foreground));
+    });
+    if settings_button(
+        ui,
+        th,
+        inter(app, 0.0),
+        "Limpiar historial de comandos",
+        th.error(),
+        Id::new("clear_history"),
+    ) {
+        *clear_history = true;
+    }
+}
+
+fn keyboard(ui: &mut Ui, app: &App, th: &Theme) {
+    egui::Grid::new("settings_keys").num_columns(2).spacing(vec2(40.0, 6.0)).striped(true).show(ui, |ui| {
+        for a in ACTIONS.iter().filter(|a| !a.keys.is_empty()) {
+            ui.label(RichText::new(a.name).font(inter(app, 0.0)));
+            ui.label(RichText::new(a.keys).font(app.ui_font(0.0)).color(th.foreground));
+            ui.end_row();
+        }
+        ui.label(RichText::new("Paleta de comandos").font(inter(app, 0.0)));
+        ui.label(RichText::new("⌘P").font(app.ui_font(0.0)).color(th.foreground));
+        ui.end_row();
+        ui.label(RichText::new("Activar pestaña 1…8 / última pestaña").font(inter(app, 0.0)));
+        ui.label(RichText::new("⌘1…⌘8 / ⌘9").font(app.ui_font(0.0)).color(th.foreground));
+        ui.end_row();
+        ui.label(RichText::new("Aceptar autocompletado").font(inter(app, 0.0)));
+        ui.label(RichText::new("→").font(app.ui_font(0.0)).color(th.foreground));
+        ui.end_row();
+        ui.label(RichText::new("Menú de historial").font(inter(app, 0.0)));
+        ui.label(RichText::new("↑").font(app.ui_font(0.0)).color(th.foreground));
+        ui.end_row();
+        ui.label(RichText::new("Nueva línea en la entrada").font(inter(app, 0.0)));
+        ui.label(RichText::new("⇧Enter").font(app.ui_font(0.0)).color(th.foreground));
+        ui.end_row();
+    });
+}
+
+fn privacy(ui: &mut Ui, app: &App, th: &Theme, clear_history: &mut bool) {
+    ui.label(
+        RichText::new("Promsole no envía datos a ningún servidor. Tu historial, pestañas y configuración se guardan sólo en este equipo.")
+            .color(th.muted())
+            .size(13.0),
+    );
+    ui.add_space(24.0);
+    row(ui, app, th, "Borrar historial de comandos", |ui| {
+        if settings_button(
+            ui,
+            th,
+            inter(app, 0.0),
+            "Borrar",
+            th.error(),
+            Id::new("privacy_clear_history"),
+        ) {
+            *clear_history = true;
+        }
+    });
+}
+
+fn about(ui: &mut Ui, _app: &App, th: &Theme) {
+    ui.label(RichText::new("Promsole").font(semibold(22.0)).color(th.foreground));
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Versión v{}", env!("CARGO_PKG_VERSION"))).color(th.muted()));
+    ui.add_space(6.0);
+    ui.label(RichText::new("Hecha en Rust con egui.").color(th.muted()));
+}
+
+/// Dibuja la vista de configuración dentro del `CentralPanel`.
+pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
+    let ctx = ui.ctx().clone();
+    let th = app.theme.clone();
+    let page = app.settings_view.unwrap_or_default();
+    let mut s = app.settings.clone();
+    let mut query = String::new();
+    let mut theme_query = String::new();
+    let mut theme_filter = ThemeFilter::Todos;
+    let mut theme_pick: Option<String> = None;
+    let mut clear_history = false;
+
+    // ------------------------------------------------------ título centrado
+    let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
+    ui.painter().rect_filled(header, 0.0, th.surface());
+    ui.painter().text(header.center(), Align2::CENTER_CENTER, "Configuración", inter(app, 1.0), th.muted());
+    ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0, th.border()));
+
+    let body = egui::Rect::from_min_max(pos2(rect.min.x, header.bottom()), rect.max);
+    let nav_w = 210.0_f32.min(body.width() * 0.4);
+    let nav_rect = egui::Rect::from_min_size(body.min, vec2(nav_w, body.height()));
+
+    // ----------------------------------------------------- columna izquierda
+    let selected = navigation(ui, app, &th, page, &mut query, nav_rect);
+
+    // ------------------------------------------------------------ contenido
+    let outer = egui::Rect::from_min_max(pos2(body.min.x + nav_w, body.top()), body.max);
+    let inner_w = (outer.width() - 64.0).min(720.0).max(160.0);
+    let content = egui::Rect::from_min_size(
+        pos2(outer.left() + 32.0, outer.top() + 24.0),
+        vec2(inner_w, (outer.height() - 48.0).max(40.0)),
+    );
+    let title = SECTIONS.iter().find(|(p, _)| *p == selected).map(|(_, l)| *l).unwrap_or("Configuración");
+    ui.scope_builder(UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)), |ui| {
+        ui.label(RichText::new(title).font(semibold(22.0)).color(th.foreground));
+        ui.add_space(20.0);
+        let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(offset) = app.settings_scroll.take() {
+            scroll_area = scroll_area.vertical_scroll_offset(offset);
+        }
+        scroll_area.show(ui, |ui| match selected {
+            SettingsPage::Account => account(ui, app, &th, content),
+            SettingsPage::Appearance => appearance(
+                ui,
+                app,
+                &th,
+                &mut s,
+                &mut theme_pick,
+                &mut theme_query,
+                &mut theme_filter,
+            ),
+            SettingsPage::Features => features(ui, app, &th, &mut s, &mut clear_history),
+            SettingsPage::Keyboard => keyboard(ui, app, &th),
+            SettingsPage::Privacy => privacy(ui, app, &th, &mut clear_history),
+            SettingsPage::About => about(ui, app, &th),
+        });
+    });
+
+    // ------------------------------------------------------ aplicar cambios
+    if selected != page {
+        app.select_settings_page(selected);
+    }
+    let changed_font = (s.font_size - app.settings.font_size).abs() > f32::EPSILON;
+    let changed_adapt = s.adapt_colors != app.settings.adapt_colors;
+    let changed_contrast = (s.min_contrast - app.settings.min_contrast).abs() > f32::EPSILON;
+    let changed_line_height = (s.line_height - app.settings.line_height).abs() > f32::EPSILON;
+    let changed = changed_font
+        || changed_adapt
+        || changed_contrast
+        || changed_line_height
+        || s.restore_session != app.settings.restore_session
+        || s.resume_claude != app.settings.resume_claude
+        || s.autosuggestions != app.settings.autosuggestions
+        || s.dim_inactive_panes != app.settings.dim_inactive_panes
+        || s.compact_mode != app.settings.compact_mode
+        || s.show_block_timestamps != app.settings.show_block_timestamps
+        || s.separate_prompts != app.settings.separate_prompts;
+    if changed {
+        app.settings = s;
+        if changed_font || changed_adapt || changed_contrast || changed_line_height {
+            app.clear_output_caches();
+        }
+        app.save_settings();
+    }
+    if let Some(t) = theme_pick {
+        app.set_theme(&t, &ctx);
+    }
+    if clear_history {
+        app.do_action(Action::ClearHistory, &ctx);
+    }
+}

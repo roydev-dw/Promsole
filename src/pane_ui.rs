@@ -1,0 +1,2424 @@
+//! Dibujo de un panel: bloques planos, línea de comandos, statusline tipo
+//! lualine, barra de búsqueda y programas a pantalla completa (vim, top...).
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
+use egui::{Align2, Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2, pos2, vec2};
+
+use crate::app::{Action, App, Overlay, PickerKind, short_path};
+use crate::code_regions;
+use crate::model::{Block, GalleyCache, PaneId};
+use crate::mouse::{MouseMode, MouseState, encode_button, motion_bytes, wheel_bytes};
+use crate::term::{OutputBuffer, Style};
+use crate::theme::{Theme, ensure_contrast, mix};
+use crate::context;
+use crate::icons;
+use crate::widgets::{self, Sep};
+
+const PAD_X: f32 = 20.0;
+/// Separación entre el último renglón del programa en curso y la statusline.
+const RUNNING_BOTTOM_GAP: f32 = 6.0;
+/// Separación entre encabezado y salida, y entre bloques (una regla fina).
+const BLOCK_GAP: f32 = 4.0;
+/// Aire simétrico entre la regla superior y el editor de una línea, y entre
+/// el editor y la statusline. El mismo valor a ambos lados deja el centro del
+/// texto exactamente a mitad de camino entre las dos reglas.
+const CMD_GAP: f32 = 10.0;
+const CMD_BOTTOM_PAD: f32 = 12.0;
+/// Margen izquierdo y derecho de la statusline.
+const STATUS_MARGIN_X: f32 = 8.0;
+/// Separación entre grupos de la statusline (modo / rama / carpeta / node / hora).
+const STATUS_SEG_GAP: f32 = 16.0;
+/// Distancia entre el icono y su texto dentro de un grupo.
+const STATUS_ICON_GAP: f32 = 6.0;
+/// Margen de la grilla en pantalla completa (mismo en dibujo y en coordenadas).
+const GRID_PAD_X: f32 = 8.0;
+const GRID_PAD_Y: f32 = 6.0;
+
+fn block_pad_y(compact: bool) -> f32 {
+    if compact { 5.0 } else { 11.0 }
+}
+
+/// Alto de la statusline: una línea y media de celda, como en lualine.
+fn statusline_h(cell: Vec2) -> f32 {
+    (cell.y * 1.5).round().max(20.0)
+}
+
+/// Hora/duración del encabezado de un bloque (a la derecha, en `faint`).
+fn block_info_text(block: &Block, live: Option<&OutputBuffer>) -> String {
+    match (live.is_some(), block.finished) {
+        (true, _) => {
+            let secs = (chrono::Local::now() - block.started).num_milliseconds() as f64 / 1000.0;
+            format!("En ejecución · {}", fmt_duration(secs))
+        }
+        (false, Some(f)) => {
+            let secs = (f - block.started).num_milliseconds() as f64 / 1000.0;
+            format!("{}  ({})", block.started.format("%H:%M:%S"), fmt_duration(secs))
+        }
+        (false, None) => block.started.format("%H:%M:%S").to_string(),
+    }
+}
+
+/// Ancho de contenido del encabezado: todo el panel menos `PAD_X` a cada lado.
+/// La metadata de la derecha NO lo reduce: sólo convive con la PRIMERA línea
+/// del comando; las continuaciones usan este ancho completo. La salida, aparte,
+/// se envuelve al ancho real del pty (ver `output_wrap`).
+fn header_content_width(width: f32) -> f32 {
+    (width - PAD_X * 2.0).max(80.0)
+}
+
+/// Ancho de envolvimiento de la salida: exactamente las columnas del pty por
+/// el ancho de una celda. Es el ancho completo del panel menos `PAD_X` a cada
+/// lado, redondeado hacia abajo a celda (lo mismo que usa `s.resize`).
+fn output_wrap(cols: u16, cell_x: f32) -> f32 {
+    cols as f32 * cell_x
+}
+
+/// Corta por la derecha (conserva el inicio), añadiendo `…` al final.
+fn truncate_right_text(
+    p: &egui::Painter,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    max: f32,
+) -> String {
+    let w = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), color).size().x;
+    if w(text) <= max {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (1..chars.len()).rev() {
+        let s: String = chars[..keep].iter().copied().chain(std::iter::once('…')).collect();
+        if w(&s) <= max {
+            return s;
+        }
+    }
+    "…".to_string()
+}
+
+/// Rompe el comando en renglones explícitos: la primera línea deja sitio a la
+/// metadata (`salida N`, hora, duración) y las siguientes usan todo el ancho.
+/// Los saltos se meten a mano porque `LayoutJob.wrap` aplica el mismo ancho a
+/// todas las líneas; así la sangría colgante sigue alineada con el comando.
+///
+/// `split_command_lines` es pura (sólo depende de una función de medida) para
+/// poder verificar que ningún fragmento se pierde: una palabra más larga que
+/// el ancho se parte por caracteres en vez de recortarse.
+fn split_command_lines<F: Fn(&str) -> f32>(
+    text: &str,
+    width: F,
+    first_w: f32,
+    rest_w: f32,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut first = true;
+    for para in text.split('\n') {
+        let mut line = String::new();
+        let mut word: String = String::new();
+        let mut words = para.split(' ');
+        loop {
+            if word.is_empty() {
+                let Some(next) = words.next() else { break };
+                word.push_str(next);
+            }
+            let limit = if first { first_w } else { rest_w };
+            let candidate = if line.is_empty() { word.clone() } else { format!("{line} {word}") };
+            if width(&candidate) <= limit {
+                line = candidate;
+                word.clear();
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                first = false;
+                continue; // reintentar la misma palabra en la siguiente línea
+            }
+            // La palabra sola no cabe: partirla por caracteres, sin perder ninguno.
+            let mut part = String::new();
+            let mut tail = String::new();
+            for ch in word.chars() {
+                let next = format!("{part}{ch}");
+                if !part.is_empty() && width(&next) > limit {
+                    tail.push(ch);
+                } else {
+                    part = next;
+                }
+            }
+            if part.is_empty() {
+                // Ancho más estrecho que un glifo: se emite igual para no perder texto.
+                part.push(word.chars().next().unwrap_or(' '));
+                tail = word.chars().skip(1).collect();
+            }
+            lines.push(part);
+            first = false;
+            word = tail;
+        }
+        lines.push(std::mem::take(&mut line));
+        // La metadata sólo convive con la PRIMERA línea física del encabezado.
+        first = false;
+    }
+    lines
+}
+
+fn command_job(
+    p: &egui::Painter,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    first_w: f32,
+    rest_w: f32,
+) -> LayoutJob {
+    let fmt = TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let width = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), color).size().x;
+    let lines = split_command_lines(text, &width, first_w, rest_w);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = rest_w.max(first_w);
+    job.wrap.break_anywhere = true;
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, fmt.clone());
+        }
+        if !line.is_empty() {
+            job.append(line, 0.0, fmt.clone());
+        }
+    }
+    job
+}
+
+/// Encabezado en dos galleys: prefijo (` ~/ruta (git:rama)  `) y comando.
+/// El comando se pinta desplazado exactamente el ancho del prefijo, de modo
+/// que sus líneas de continuación quedan con sangría colgante alineada con el
+/// inicio del comando (no a la izquierda del prompt). `info`/`extra_right`
+/// sólo restan ancho a la PRIMERA línea del comando.
+fn block_header_galleys(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    small: &FontId,
+    block: &Block,
+    width: f32,
+    info: &str,
+    show_info: bool,
+    extra_right: f32,
+) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
+    let content_w = header_content_width(width);
+    let mut prefix = LayoutJob::default();
+    prefix.wrap.max_width = content_w;
+    prefix.append(" ", 0.0, TextFormat { font_id: font.clone(), color: th.muted(), ..Default::default() });
+    let path = short_path(&block.cwd);
+    let path = widgets::truncate_left(p, &path, font.clone(), th.ansi[5], (content_w * 0.42).max(72.0));
+    prefix.append(&path, 0.0, TextFormat { font_id: font.clone(), color: th.ansi[5], ..Default::default() });
+    if !block.git_branch.is_empty() {
+        let branch = truncate_right_text(p, &block.git_branch, small, th.ansi[2], small.size * 22.0);
+        prefix.append(" git:(", 0.0, TextFormat { font_id: small.clone(), color: th.muted(), ..Default::default() });
+        prefix.append(&branch, 0.0, TextFormat { font_id: small.clone(), color: th.ansi[2], ..Default::default() });
+        prefix.append(")", 0.0, TextFormat { font_id: small.clone(), color: th.muted(), ..Default::default() });
+    }
+    prefix.append("  ", 0.0, TextFormat { font_id: font.clone(), color: th.muted(), ..Default::default() });
+    let pg = ctx.fonts_mut(|f| f.layout_job(prefix));
+
+    let indent = pg.size().x;
+    let info_w = if show_info {
+        p.layout_no_wrap(info.to_string(), small.clone(), Color32::WHITE).size().x + 8.0
+    } else {
+        0.0
+    };
+    let first_w = (content_w - indent - info_w - extra_right - 8.0).max(48.0);
+    let rest_w = (content_w - indent).max(48.0);
+    let job = command_job(p, &block.command, font, th.foreground, first_w, rest_w);
+    let cg = ctx.fonts_mut(|f| f.layout_job(job));
+    (pg, cg)
+}
+
+/// (filas, columnas) del pty para un área ya libre de statusline/editor.
+/// `reserved_v` es el encabezado del bloque en ejecución y su padding vertical.
+fn pty_size(area: Rect, cell: Vec2, reserved_v: f32, pad_x: f32) -> (u16, u16) {
+    let cols = ((area.width() - pad_x * 2.0) / cell.x).floor().max(10.0) as u16;
+    let rows = ((area.height() - reserved_v) / cell.y).floor().max(2.0) as u16;
+    (rows, cols)
+}
+
+fn text_format(th: &Theme, font: &FontId, s: &Style, adapt: bool, min_contrast: f32, line_h: f32) -> TextFormat {
+    let mut fg = th.color_adapted(s.fg, true, adapt).unwrap_or(th.foreground);
+    let mut bg = th.color_adapted(s.bg, false, adapt);
+    if s.bold {
+        if let Some(crate::term::TColor::Idx(i @ 0..=7)) = s.fg {
+            fg = th.ansi[i as usize + 8];
+        }
+    }
+    if s.inverse {
+        let b = bg.unwrap_or(th.background);
+        bg = Some(fg);
+        fg = b;
+    }
+    let effective_bg = bg.unwrap_or(th.background);
+    if s.dim {
+        fg = mix(th.background, fg, 0.6);
+    }
+    // Sólo se toca el texto de los programas, nunca la UI propia. El dim
+    // (SGR 2) se conserva, pero con un piso de 3:1 para que siga legible.
+    if min_contrast > 1.0 {
+        let ratio = if s.dim { min_contrast.min(3.0) } else { min_contrast };
+        fg = ensure_contrast(fg, effective_bg, ratio, th.foreground, th.background);
+    }
+    TextFormat {
+        font_id: font.clone(),
+        color: fg,
+        background: bg.unwrap_or(Color32::TRANSPARENT),
+        // Altura de fila explícita: todas las filas miden lo mismo (aunque
+        // haya glifos de fuentes de respaldo más altas) y el texto queda
+        // centrado verticalmente en su celda, como en CSS.
+        line_height: Some(line_h),
+        italics: s.italic,
+        underline: if s.underline { Stroke::new(1.0, fg) } else { Stroke::NONE },
+        ..Default::default()
+    }
+}
+
+/// Dibuja una línea tenue antes de cada mensaje del usuario, a todo el ancho
+/// del área de texto menos una celda a cada lado. Va a mitad de la fila vacía
+/// que precede al mensaje o, si no la hay, en el borde superior de su primera
+/// fila. Se dibuja ANTES del texto y no tapa ningún fondo de la grilla.
+fn paint_prompt_separators(
+    p: &egui::Painter,
+    th: &Theme,
+    prompts: &[Range<usize>],
+    lines: &[String],
+    line_rect: impl Fn(usize) -> Option<Rect>,
+    cell_w: f32,
+    text_left: f32,
+    text_right: f32,
+) {
+    let x0 = text_left + cell_w;
+    let x1 = (text_right - cell_w).max(x0);
+    let stroke = Stroke::new(1.0, th.border());
+    for range in prompts {
+        let Some(first) = line_rect(range.start) else { continue };
+        let y = if range.start > 0 && lines.get(range.start - 1).is_some_and(|l| l.trim().is_empty()) {
+            line_rect(range.start - 1).map(|prev| prev.center().y).unwrap_or(first.top())
+        } else {
+            first.top()
+        };
+        p.hline(egui::Rangef::new(x0, x1), y, stroke);
+    }
+}
+
+fn output_job(buf: &OutputBuffer, th: &Theme, font: &FontId, wrap: f32, adapt: bool, min_contrast: f32, line_h: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    job.wrap.break_anywhere = true;
+    let lines = buf.trimmed_lines();
+    for (li, line) in lines.iter().enumerate() {
+        let mut start = 0;
+        while start < line.len() {
+            let st = line[start].style;
+            let mut end = start;
+            let mut text = String::new();
+            while end < line.len() && line[end].style == st {
+                text.push(line[end].ch);
+                end += 1;
+            }
+            if end == line.len() && st.bg.is_none() && !st.inverse {
+                let trimmed = text.trim_end().len();
+                text.truncate(trimmed);
+            }
+            let fmt = text_format(th, font, &st, adapt, min_contrast, line_h);
+            job.append(&text, 0.0, fmt);
+            start = end;
+        }
+        if li + 1 < lines.len() {
+            let fmt = text_format(th, font, &Style::default(), adapt, min_contrast, line_h);
+            job.append("\n", 0.0, fmt);
+        }
+    }
+    job
+}
+
+fn cached_galley(
+    ctx: &egui::Context,
+    cache: &mut Option<GalleyCache>,
+    buf: &OutputBuffer,
+    th: &Theme,
+    font: &FontId,
+    wrap: f32,
+    adapt: bool,
+    min_contrast: f32,
+    line_h: f32,
+) -> Arc<egui::Galley> {
+    let mut theme_key = th.background.to_array().iter().fold(th.name.len() as u64, |a, &b| a * 31 + b as u64);
+    for c in [th.foreground, th.accent].iter().chain(th.ansi.iter()) {
+        theme_key = theme_key.wrapping_mul(31).wrapping_add(c.to_array().iter().fold(0u64, |a, &b| a * 31 + b as u64));
+    }
+    let key = (buf.version, wrap.round() as u32, (font.size * 10.0) as u32, theme_key, adapt, min_contrast.to_bits(), line_h.to_bits());
+    if let Some(c) = cache {
+        if c.key == key {
+            return c.galley.clone();
+        }
+    }
+    let job = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    *cache = Some(GalleyCache { key, galley: galley.clone() });
+    galley
+}
+
+/// What a block row asks the pane to do after it's drawn.
+enum BlockEvent {
+    Select(usize),
+    CopyCommand(usize),
+    CopyOutput(usize),
+    CopyBoth(usize),
+    Reinput(usize),
+    Rerun(usize),
+    ClosePane,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_block(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    font: &FontId,
+    small: &FontId,
+    block: &mut Block,
+    live: Option<&OutputBuffer>,
+    index: usize,
+    selected: bool,
+    highlighted: bool,
+    compact: bool,
+    timestamps: bool,
+    multi: bool,
+    adapt: bool,
+    min_contrast: f32,
+    out_wrap: f32,
+    line_h: f32,
+    divider: bool,
+    events: &mut Vec<BlockEvent>,
+) -> Rect {
+    let width = ui.available_width();
+    let pad_y = block_pad_y(compact);
+    let show_info = timestamps || live.is_some();
+    let info = if show_info { block_info_text(block, live) } else { String::new() };
+    let failed = block.failed();
+    let exit_label = if failed && block.exit_code.is_some() {
+        format!("salida {}", block.exit_code.unwrap_or(0))
+    } else {
+        String::new()
+    };
+    let exit_w = if exit_label.is_empty() {
+        0.0
+    } else {
+        ui.painter().layout_no_wrap(exit_label.clone(), small.clone(), th.error()).size().x + 8.0
+    };
+    // El encabezado sí reserva sitio para la hora en su PRIMERA línea; la
+    // salida NO (usa todo el pty).
+    let ctx = ui.ctx().clone();
+
+    // Winbar: ` ~/ruta (git:rama)  comando`, con sangría colgante para que las
+    // continuaciones del comando empiecen donde empieza el comando y usen todo
+    // el ancho del panel (la metadata sólo vive en la primera línea).
+    let (header_prefix, header_cmd) = block_header_galleys(
+        &ctx,
+        ui.painter(),
+        th,
+        font,
+        small,
+        block,
+        width,
+        &info,
+        show_info,
+        exit_w,
+    );
+    let header_h = header_prefix.size().y.max(header_cmd.size().y);
+
+    let out_g = match live {
+        Some(buf) => cached_galley(&ctx, &mut block.cache, buf, th, font, out_wrap, adapt, min_contrast, line_h),
+        None => cached_galley(&ctx, &mut block.cache, &block.output, th, font, out_wrap, adapt, min_contrast, line_h),
+    };
+    let out_empty = live.map(|b| b.is_empty()).unwrap_or_else(|| block.output.is_empty());
+    let dropped = live.map(|b| b.dropped_lines()).unwrap_or_else(|| block.output.dropped_lines());
+
+    let gap = BLOCK_GAP;
+    let mut h = pad_y + header_h;
+    if !out_empty {
+        h += gap + out_g.size().y;
+    }
+    if dropped > 0 {
+        h += small.size + 6.0;
+    }
+    h += pad_y;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let id = Id::new(("block", ui.id(), index));
+    let resp = ui.interact(rect, id, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        // Neovim: sin tarjetas. Fila seleccionada a todo el ancho (CursorLine),
+        // realce tenue si sólo está bajo el puntero.
+        if selected {
+            p.rect_filled(rect, 0.0, th.cursorline());
+        } else if resp.hovered() && live.is_none() {
+            p.rect_filled(rect, 0.0, th.hoverline());
+        }
+        if failed {
+            // Bloque fallido: barra de 2 px con 4 px de inset para que no se
+            // funda con el borde de la barra lateral / del panel.
+            let bar = Rect::from_min_size(rect.min + vec2(4.0, 0.0), vec2(2.0, rect.height()));
+            p.rect_filled(bar, 0.0, th.error());
+        }
+        if highlighted {
+            let bar = Rect::from_min_size(rect.min + vec2(4.0, 0.0), vec2(2.0, rect.height()));
+            p.rect_filled(bar, 0.0, th.accent);
+        }
+        let mut y = rect.top() + pad_y;
+        p.galley(pos2(rect.left() + PAD_X, y), header_prefix.clone(), th.foreground);
+        p.galley(
+            pos2(rect.left() + PAD_X + header_prefix.size().x, y),
+            header_cmd.clone(),
+            th.foreground,
+        );
+        if show_info || !exit_label.is_empty() {
+            let right = rect.right() - PAD_X;
+            let info_col = if live.is_some() { th.accent } else { th.faint() };
+            let info_w = if show_info {
+                p.layout_no_wrap(info.clone(), small.clone(), info_col).size().x + 8.0
+            } else {
+                0.0
+            };
+            if !exit_label.is_empty() {
+                // "salida N" va en el encabezado, a la derecha, junto a la hora.
+                p.text(pos2(right - info_w, y), egui::Align2::RIGHT_TOP, exit_label, small.clone(), th.error());
+            }
+            if show_info {
+                p.text(pos2(right, y), egui::Align2::RIGHT_TOP, info, small.clone(), info_col);
+            }
+        }
+        y += header_h;
+        if dropped > 0 {
+            y += 3.0;
+            p.text(
+                pos2(rect.left() + PAD_X, y),
+                egui::Align2::LEFT_TOP,
+                format!("… {} líneas anteriores no conservadas", dropped),
+                small.clone(),
+                th.faint(),
+            );
+            y += small.size + 3.0;
+        }
+        if !out_empty {
+            y += gap;
+            let out_rect = Rect::from_min_size(pos2(rect.left() + PAD_X, y), out_g.size());
+            let lresp = ui.put(out_rect, egui::Label::new(egui::WidgetText::from(out_g.clone())).selectable(true));
+            if lresp.clicked() {
+                events.push(BlockEvent::Select(index));
+            }
+            ui.advance_cursor_after_rect(rect);
+        }
+        // Divider between blocks (the last one is replaced by the input rule).
+        if divider {
+            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, th.border()));
+        }
+    }
+
+    if live.is_none() {
+        if resp.clicked() {
+            events.push(BlockEvent::Select(index));
+        }
+        resp.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            if ui.button("Copiar").clicked() {
+                events.push(BlockEvent::CopyBoth(index));
+                ui.close();
+            }
+            if ui.button("Copiar comando").clicked() {
+                events.push(BlockEvent::CopyCommand(index));
+                ui.close();
+            }
+            if ui.button("Copiar salida").clicked() {
+                events.push(BlockEvent::CopyOutput(index));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Reingresar comando").clicked() {
+                events.push(BlockEvent::Reinput(index));
+                ui.close();
+            }
+            if ui.button("Volver a ejecutar comando").clicked() {
+                events.push(BlockEvent::Rerun(index));
+                ui.close();
+            }
+            if multi {
+                ui.separator();
+                if ui.button("Cerrar panel").clicked() {
+                    events.push(BlockEvent::ClosePane);
+                    ui.close();
+                }
+            }
+        });
+    }
+    rect
+}
+
+fn fmt_duration(secs: f64) -> String {
+    if secs < 1.0 {
+        format!("{:.0}ms", secs * 1000.0)
+    } else if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let m = (secs / 60.0).floor();
+        format!("{}m {:.0}s", m, secs - m * 60.0)
+    }
+}
+
+/// Keystrokes → bytes for a program running in the terminal.
+pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+    if m.command && !m.ctrl {
+        return None;
+    }
+    if m.ctrl {
+        let letter = match key {
+            Key::A => b'a', Key::B => b'b', Key::C => b'c', Key::D => b'd', Key::E => b'e',
+            Key::F => b'f', Key::G => b'g', Key::H => b'h', Key::I => b'i', Key::J => b'j',
+            Key::K => b'k', Key::L => b'l', Key::M => b'm', Key::N => b'n', Key::O => b'o',
+            Key::P => b'p', Key::Q => b'q', Key::R => b'r', Key::S => b's', Key::T => b't',
+            Key::U => b'u', Key::V => b'v', Key::W => b'w', Key::X => b'x', Key::Y => b'y',
+            Key::Z => b'z',
+            Key::OpenBracket => return Some(vec![0x1b]),
+            Key::Backslash => return Some(vec![0x1c]),
+            Key::CloseBracket => return Some(vec![0x1d]),
+            _ => 0,
+        };
+        if letter != 0 {
+            return Some(vec![letter & 0x1f]);
+        }
+    }
+    let arrow = |c: u8| -> Vec<u8> {
+        if m.alt {
+            vec![0x1b, b'[', b'1', b';', b'3', c]
+        } else if app_cursor {
+            vec![0x1b, b'O', c]
+        } else {
+            vec![0x1b, b'[', c]
+        }
+    };
+    Some(match key {
+        Key::Enter => b"\r".to_vec(),
+        Key::Backspace => if m.alt { vec![0x1b, 0x7f] } else { vec![0x7f] },
+        Key::Tab => if m.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() },
+        Key::Escape => vec![0x1b],
+        Key::ArrowUp => arrow(b'A'),
+        Key::ArrowDown => arrow(b'B'),
+        Key::ArrowRight => arrow(b'C'),
+        Key::ArrowLeft => arrow(b'D'),
+        Key::Home => b"\x1b[H".to_vec(),
+        Key::End => b"\x1b[F".to_vec(),
+        Key::PageUp => b"\x1b[5~".to_vec(),
+        Key::PageDown => b"\x1b[6~".to_vec(),
+        Key::Delete => b"\x1b[3~".to_vec(),
+        Key::Insert => b"\x1b[2~".to_vec(),
+        Key::F1 => b"\x1bOP".to_vec(),
+        Key::F2 => b"\x1bOQ".to_vec(),
+        Key::F3 => b"\x1bOR".to_vec(),
+        Key::F4 => b"\x1bOS".to_vec(),
+        _ => return None,
+    })
+}
+
+/// Send this frame's keyboard input to the running program.
+fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
+    let events = ui.input(|i| i.events.clone());
+    let Some(pane) = app.panes.get_mut(&id) else { return };
+    let Some(shell) = pane.shell.as_mut() else { return };
+    let app_cursor = shell.screen.screen().application_cursor();
+    let bracketed = shell.screen.screen().bracketed_paste();
+    for e in events {
+        match e {
+            Event::Text(t) => {
+                let cmdish = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                if !cmdish {
+                    shell.write(t.as_bytes());
+                }
+            }
+            Event::Paste(t) => {
+                if bracketed {
+                    shell.write(b"\x1b[200~");
+                    shell.write(t.as_bytes());
+                    shell.write(b"\x1b[201~");
+                } else {
+                    shell.write(t.as_bytes());
+                }
+            }
+            Event::Key { key, pressed: true, modifiers, .. } => {
+                if let Some(b) = key_bytes(key, modifiers, app_cursor) {
+                    shell.write(&b);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn cell_size(ui: &egui::Ui, font: &FontId, line_height: f32) -> Vec2 {
+    ui.ctx().fonts_mut(|f| {
+        vec2(
+            f.glyph_width(font, 'M'),
+            f.row_height(font) * line_height,
+        )
+    })
+}
+
+/// Rueda cruda de este cuadro (egui 0.37 no expone `raw_scroll_delta`):
+/// devuelve (puntos con signo, viene de rueda discreta/página, hubo eventos).
+/// Positivo = el contenido se mueve hacia abajo = rueda hacia arriba.
+fn raw_wheel(ui: &egui::Ui) -> (f32, bool, bool) {
+    let page = ui.max_rect().height();
+    let mut pts = 0.0;
+    let mut discrete = false;
+    let mut had = false;
+    ui.input(|i| {
+        for e in &i.events {
+            if let Event::MouseWheel { unit, delta, .. } = e {
+                had = true;
+                pts += match unit {
+                    MouseWheelUnit::Point => delta.y,
+                    MouseWheelUnit::Line => delta.y * 40.0, // line_scroll_speed nativo de egui
+                    MouseWheelUnit::Page => delta.y * page,
+                };
+                discrete |= !matches!(unit, MouseWheelUnit::Point);
+            }
+        }
+    });
+    (pts, discrete, had)
+}
+
+/// Convierte la rueda en eventos de línea por panel: cada `cs.y` px es una
+/// línea, con fracción acumulada, mínimo 1 por gesto discreto y máximo 5/cuadro.
+fn wheel_lines(app: &mut App, id: PaneId, ui: &egui::Ui, cs_y: f32) -> (usize, bool, bool) {
+    let (pts, discrete, had) = raw_wheel(ui);
+    if !had {
+        return (0, true, false);
+    }
+    let acc = app.wheel_accum.entry(id).or_insert(0.0);
+    *acc += pts / cs_y.max(1.0);
+    let up = *acc >= 0.0;
+    let mut n = acc.abs().trunc() as usize;
+    if n == 0 && (discrete || pts.abs() >= cs_y * 0.5) {
+        n = 1; // un clic de rueda nunca se pierde
+    }
+    n = n.min(5);
+    *acc -= if up { n as f32 } else { -(n as f32) };
+    if (up && *acc < 0.0) || (!up && *acc > 0.0) {
+        *acc = 0.0; // cambió de dirección
+    }
+    (n, up, true)
+}
+
+/// Que egui no desplace además ningún ScrollArea con esta misma rueda.
+fn consume_wheel(ui: &egui::Ui) {
+    // La rueda vive en `smooth_scroll_delta` (lo que lee ScrollArea) y en los
+    // eventos; el pass_state sólo lleva scrolls explícitos, no se toca.
+    ui.ctx().input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        i.events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
+    });
+}
+
+/// Rueda y clics del panel bajo el puntero (puede no ser el enfocado).
+/// `grid_rect` es el área de la grilla; `offset` va de su esquina a la celda 1,1.
+fn forward_mouse(
+    app: &mut App,
+    ui: &egui::Ui,
+    id: PaneId,
+    grid_rect: Rect,
+    offset: Vec2,
+    cs: Vec2,
+    allow_clicks: bool,
+) {
+    // Con un overlay abierto la rueda es del overlay (paleta, selectors...).
+    if app.overlay != Overlay::None || app.find.is_some() {
+        return;
+    }
+    let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else { return };
+    if !grid_rect.contains(pos) {
+        // Al salir no reportamos nada; olvidamos la celda para que al volver
+        // se emita un movimiento fresco aunque sea la misma.
+        app.mouse_last_cell.remove(&id);
+        return;
+    }
+    let Some(pane) = app.panes.get(&id) else { return };
+    let Some(shell) = pane.shell.as_ref() else { return };
+    let state = MouseState {
+        mode: shell.stream.mouse_mode,
+        sgr: shell.stream.mouse_sgr,
+        in_alt: shell.stream.in_alt,
+        alt_scroll: shell.stream.alt_scroll,
+        app_cursor: shell.screen.screen().application_cursor(),
+    };
+    let wheel_on = state.mode.is_on() || (state.in_alt && state.alt_scroll);
+    if !wheel_on && !(allow_clicks && state.mode.is_on()) {
+        return;
+    }
+
+    let origin = grid_rect.min + offset;
+    let cols = ((grid_rect.width() - offset.x) / cs.x).floor().max(1.0) as u16;
+    let rows = ((grid_rect.height() - offset.y) / cs.y).floor().max(1.0) as u16;
+    let cell = |p: egui::Pos2| -> (u16, u16) {
+        let c = (((p.x - origin.x) / cs.x).floor().max(0.0) as u16 + 1).min(cols);
+        let r = (((p.y - origin.y) / cs.y).floor().max(0.0) as u16 + 1).min(rows);
+        (c, r)
+    };
+
+    if wheel_on {
+        let (n, up, had) = wheel_lines(app, id, ui, cs.y);
+        if had {
+            consume_wheel(ui);
+            if n > 0 {
+                let one = wheel_bytes(state, up, cell(pos).0, cell(pos).1);
+                if !one.is_empty() {
+                    let mut bytes = Vec::with_capacity(one.len() * n);
+                    for _ in 0..n {
+                        bytes.extend_from_slice(&one);
+                    }
+                    if let Some(s) = app.panes.get_mut(&id).and_then(|p| p.shell.as_mut()) {
+                        s.write(&bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    // 1002/1003: reportar movimiento por celda. Claude Code (1003) hace
+    // hit-testing con la posición del puntero; sin estos reportes el clic
+    // llega pero no se asocia a ningún botón (p.ej. "Jump to bottom").
+    // No hace falta request_repaint: egui ya repinta con PointerMoved
+    // (InputState::wants_repaint_after → pointer.wants_repaint()).
+    let motion_on = matches!(state.mode, MouseMode::ButtonEvent | MouseMode::AnyEvent);
+    if allow_clicks && motion_on {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let pressed = ui.input(|i| i.pointer.primary_down()).then_some(0u8);
+        let mut last = app.mouse_last_cell.get(&id).copied();
+        let mut bytes = Vec::new();
+
+        // Antes de una presión: si la celda del clic difiere de la última
+        // reportada, avisamos primero la posición SIN botón, para que el
+        // programa sepa dónde está aunque el puntero se moviera este frame.
+        for e in ui.input(|i| i.events.clone()) {
+            if let Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            } = e
+            {
+                if modifiers.shift || !grid_rect.contains(p) {
+                    continue; // Shift + clic selecciona texto
+                }
+                let c = cell(p);
+                if last != Some(c) {
+                    bytes.extend_from_slice(&motion_bytes(state.mode, state.sgr, None, c.0, c.1));
+                    last = Some(c);
+                    app.mouse_last_cell.insert(id, c);
+                }
+            }
+        }
+
+        // Movimiento normal: sólo al cambiar de celda, nunca repetido.
+        // "pressed" hace que el arrastre se reporte también en modo 1002.
+        if !shift {
+            let here = cell(pos);
+            if last != Some(here) {
+                bytes.extend_from_slice(&motion_bytes(state.mode, state.sgr, pressed, here.0, here.1));
+                app.mouse_last_cell.insert(id, here);
+            }
+        }
+
+        if !bytes.is_empty() {
+            if let Some(s) = app.panes.get_mut(&id).and_then(|p| p.shell.as_mut()) {
+                s.write(&bytes);
+            }
+        }
+    }
+
+    if allow_clicks && state.mode.is_on() {
+        let events = ui.input(|i| i.events.clone());
+        let mut bytes = Vec::new();
+        for e in events {
+            if let Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers } = e {
+                if modifiers.shift {
+                    continue; // Shift + clic selecciona texto, como iTerm
+                }
+                if !grid_rect.contains(pos) {
+                    continue;
+                }
+                let (c, r) = cell(pos);
+                bytes.extend_from_slice(&encode_button(0, pressed, c, r, state.sgr));
+            }
+        }
+        if !bytes.is_empty() {
+            if let Some(s) = app.panes.get_mut(&id).and_then(|p| p.shell.as_mut()) {
+                s.write(&bytes);
+            }
+        }
+    }
+}
+
+/// A full-screen program (alternate screen): draw the terminal grid.
+fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: bool) {
+    let th = app.theme.clone();
+    let font = app.font();
+    let adapt = app.settings.adapt_colors;
+    let min_contrast = app.settings.min_contrast;
+    let separate_prompts = app.settings.separate_prompts;
+    let cs = cell_size(ui, &font, app.settings.line_height);
+    let line_h = cs.y;
+    let inner = rect.shrink2(vec2(GRID_PAD_X, GRID_PAD_Y));
+    let cols = (inner.width() / cs.x).floor().max(10.0) as u16;
+    let rows = (inner.height() / cs.y).floor().max(2.0) as u16;
+    if focused && app.overlay == Overlay::None {
+        forward_keys(app, ui, id);
+    }
+    let Some(pane) = app.panes.get_mut(&id) else { return };
+    let Some(shell) = pane.shell.as_mut() else { return };
+    shell.resize(rows, cols);
+    let screen = shell.screen.screen();
+    let (srows, scols) = (screen.size().0.get(), screen.size().1.get());
+    // Texto y segmentos de cada fila: se construyen con los mismos caracteres
+    // que después se envían al galley, sin volver a recorrer la pantalla.
+    let mut grid_lines: Vec<String> = Vec::with_capacity(srows as usize);
+    let mut row_segs: Vec<Vec<(String, Style)>> = Vec::with_capacity(srows as usize);
+    let mut rows_have_bg: Vec<bool> = Vec::with_capacity(srows as usize);
+    let mut hash = 0xcbf29ce484222325u64;
+    // La firma incluye las posiciones, no sólo el texto: un cambio de scroll
+    // o de altura de fila debe recalcular los prompts aunque el texto sea el
+    // mismo. Así el caché nunca devuelve separadores de un cuadro anterior.
+    for semilla in [srows as u64, scols as u64, line_h.to_bits() as u64] {
+        hash = (hash ^ semilla.wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0x100000001b3);
+    }
+    for r in 0..srows {
+        let mut c = 0;
+        let mut row_text = String::with_capacity(scols as usize);
+        let mut segs: Vec<(String, Style)> = Vec::new();
+        let mut has_bg = false;
+        while c < scols {
+            let Some(cell) = screen.cell(r, c) else { break };
+            let style = vt_style(cell);
+            has_bg |= cell_has_program_bg(cell, &th);
+            let mut text = String::new();
+            while c < scols {
+                let Some(cell) = screen.cell(r, c) else { break };
+                if vt_style(cell) != style {
+                    break;
+                }
+                if !cell.is_wide_continuation() {
+                    let s = cell.contents();
+                    if s.is_empty() { text.push(' ') } else { text.push_str(s) }
+                }
+                c += 1;
+            }
+            row_text.push_str(&text);
+            segs.push((text, style));
+        }
+        hash = (hash ^ (r as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0x100000001b3);
+        for &b in row_text.as_bytes() {
+            hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        hash = (hash ^ (has_bg as u64 + 1)).wrapping_mul(0x100000001b3);
+        grid_lines.push(row_text);
+        rows_have_bg.push(has_bg);
+        row_segs.push(segs);
+    }
+    // La grilla cambia de cuadro en cuadro; la detección de prompts se
+    // reutiliza mientras el contenido, las posiciones y el ancho sean los
+    // mismos. O(filas) por cuadro, sin allocs grandes: una firma FNV y un Arc.
+    type GridCache = (u64, u16, u16, Arc<Vec<Range<usize>>>);
+    let cache_id = Id::new(("grid_prompt_separators", id));
+    let cached: Option<GridCache> = ui.ctx().data(|d| d.get_temp::<GridCache>(cache_id));
+    let prompts: Arc<Vec<Range<usize>>> = match cached {
+        Some((v, c, r, ref prs)) if v == hash && c == cols && r == rows => prs.clone(),
+        _ => {
+            let prs = Arc::new(if separate_prompts {
+                code_regions::detect_user_prompts(&grid_lines, &rows_have_bg)
+            } else {
+                Vec::new()
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(cache_id, (hash, cols, rows, prs.clone())));
+            prs
+        }
+    };
+    // Las celdas pintan su fondo original: aquí sólo se arma el texto.
+    let mut job = LayoutJob::default();
+    for (r, segs) in row_segs.iter().enumerate() {
+        for (text, style) in segs {
+            let fmt = text_format(&th, &font, style, adapt, min_contrast, line_h);
+            job.append(text, 0.0, fmt);
+        }
+        if r + 1 < srows as usize {
+            let fmt = text_format(&th, &font, &Style::default(), adapt, min_contrast, line_h);
+            job.append("\n", 0.0, fmt);
+        }
+    }
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, th.background);
+    if separate_prompts && !prompts.is_empty() {
+        let text_right = inner.left() + scols as f32 * cs.x;
+        let row_rect = |li: usize| galley.rows.get(li).map(|r| r.rect().translate(inner.min.to_vec2()));
+        paint_prompt_separators(
+            &painter, &th, &prompts, &grid_lines,
+            &row_rect, cs.x, inner.left(), text_right,
+        );
+    }
+    painter.galley(inner.min, galley.clone(), th.foreground);
+    if !screen.hide_cursor() && focused {
+        let (cr, cc) = screen.cursor_position();
+        // Usa la misma fila del galley que pinta el texto (origen LEFT_TOP),
+        // no una altura de celda supuesta: así el bloque no queda medio renglón
+        // por debajo cuando las métricas de la fuente no coinciden.
+        let row = galley.rows.get(cr as usize).map(|r| r.rect())
+            .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, cr as f32 * cs.y), vec2(cs.x, cs.y)));
+        let p = inner.min + vec2(cc as f32 * cs.x, row.min.y);
+        painter.rect_filled(Rect::from_min_size(p, vec2(cs.x, row.height())), 0.0, mix(th.background, th.accent, 0.7));
+    }
+}
+
+fn vt_style(cell: &vt100::Cell) -> Style {
+    let conv = |c: vt100::Color| match c {
+        vt100::Color::Default => None,
+        vt100::Color::Idx(i) => Some(crate::term::TColor::Idx(i)),
+        vt100::Color::Rgb(r, g, b) => Some(crate::term::TColor::Rgb(r, g, b)),
+    };
+    Style {
+        fg: conv(cell.fgcolor()),
+        bg: conv(cell.bgcolor()),
+        bold: cell.bold(),
+        dim: cell.dim(),
+        italic: cell.italic(),
+        underline: cell.underline(),
+        inverse: cell.inverse(),
+    }
+}
+
+/// Fondo explícito del programa (no el fondo del tema): marca la fila como
+/// candidata a burbuja de mensaje del usuario.
+fn cell_has_program_bg(cell: &vt100::Cell, th: &Theme) -> bool {
+    let c = match cell.bgcolor() {
+        vt100::Color::Default => return false,
+        vt100::Color::Idx(i) => th.ansi[(i as usize) % th.ansi.len()],
+        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+    };
+    let bg = th.background;
+    (c.r() as i16 - bg.r() as i16).abs()
+        + (c.g() as i16 - bg.g() as i16).abs()
+        + (c.b() as i16 - bg.b() as i16).abs()
+        > 12
+}
+
+fn find_matches(app: &mut App, id: PaneId) -> Vec<usize> {
+    let Some(f) = app.find.as_mut() else { return Vec::new() };
+    let q = f.query.to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let Some(p) = app.panes.get(&id) else { return Vec::new() };
+    p.blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.command.to_lowercase().contains(&q) || b.output.plain_text().to_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn find_bar(app: &mut App, ui: &mut egui::Ui, rect: Rect, matches: &[usize], _id: PaneId) {
+    let th = app.theme.clone();
+    let p = ui.painter().clone();
+    let font = app.ui_font(0.0);
+    // Neovim: línea `/texto` con contador a la derecha, sin caja redondeada.
+    p.rect_filled(rect, 0.0, th.surface());
+    p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, th.border()));
+    let left = rect.left() + PAD_X;
+    let cy = rect.center().y;
+    let prompt_w = p.layout_no_wrap("/".to_string(), font.clone(), th.accent).size().x;
+    p.text(pos2(left, cy), egui::Align2::LEFT_CENTER, "/", font.clone(), th.accent);
+
+    let mut close = false;
+    let mut step: i32 = 0;
+
+    // ↑ ↓ × como zonas planas (sin botones con borde).
+    const BTN: f32 = 18.0;
+    const GAP: f32 = 6.0;
+    let btn_x = rect.right() - PAD_X - BTN / 2.0;
+    let buttons = [
+        (Id::new("find_prev"), "↑", btn_x - 2.0 * (BTN + GAP), -1i32),
+        (Id::new("find_next"), "↓", btn_x - (BTN + GAP), 1i32),
+        (Id::new("find_close"), "×", btn_x, 0i32),
+    ];
+    for (id, glyph, cx, dir) in buttons {
+        let r = Rect::from_center_size(pos2(cx, cy), vec2(BTN, BTN));
+        let resp = ui.interact(r, id, Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = if resp.hovered() { th.foreground } else { th.muted() };
+        p.text(pos2(cx, cy), egui::Align2::CENTER_CENTER, glyph, font.clone(), col);
+        if resp.clicked() {
+            if dir == 0 { close = true } else { step = dir }
+        }
+    }
+
+    let counter = if matches.is_empty() {
+        format!("[0/{}]", matches.len())
+    } else {
+        let cur = app.find.as_ref().map(|f| f.current.min(matches.len() - 1) + 1).unwrap_or(1);
+        format!("[{cur}/{}]", matches.len())
+    };
+    let counter_right = btn_x - BTN / 2.0 - 10.0;
+    let counter_w = p.layout_no_wrap(counter.clone(), font.clone(), th.muted()).size().x;
+    p.text(pos2(counter_right, cy), egui::Align2::RIGHT_CENTER, counter, font.clone(), th.muted());
+
+    if let Some(f) = app.find.as_mut() {
+        let edit_rect = Rect::from_min_max(
+            pos2(left + prompt_w + 6.0, rect.top() + 2.0),
+            pos2((counter_right - counter_w - 10.0).max(left + prompt_w + 30.0), rect.bottom() - 2.0),
+        );
+        let te = egui::TextEdit::singleline(&mut f.query)
+            .hint_text(egui::RichText::new("Buscar…").color(th.faint()).font(font.clone()))
+            .font(font)
+            .frame(egui::Frame::NONE)
+            .desired_width(f32::INFINITY)
+            .id(Id::new("find_query"));
+        let r = ui.put(edit_rect, te);
+        if !r.has_focus() && !r.lost_focus() && f.query.is_empty() {
+            r.request_focus();
+        }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            step = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+            r.request_focus();
+        }
+        let (next, prev) = ui.input_mut(|i| {
+            (
+                i.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::G)),
+                i.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)),
+            )
+        });
+        if prev { step = -1; } else if next { step = 1; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if step != 0 && !matches.is_empty() {
+            let n = matches.len() as i32;
+            f.current = (((f.current as i32 + step) % n + n) % n) as usize;
+        }
+    }
+    if close {
+        app.find = None;
+        app.focus_input = true;
+        return;
+    }
+    if step != 0 {
+        if let (Some(f), Some(pane)) = (app.find.as_ref(), app.panes.get_mut(&_id)) {
+            if let Some(&b) = matches.get(f.current) {
+                pane.scroll_to_block = Some(b);
+            }
+        }
+    }
+}
+
+/// Botón × de 22 px en la esquina superior derecha del panel, sólo cuando la
+/// pestaña tiene más de un panel. Aparece al pasar el mouse por el panel.
+/// `find_h` es la altura de la barra de búsqueda (⌘F): si está abierta, la ×
+/// se dibuja debajo para no tapar su texto ni su propio botón de cierre.
+fn pane_close_button(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, multi: bool, find_h: f32) {
+    if !multi || !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    let th = app.theme.clone();
+    let card = Rect::from_min_max(pos2(rect.left(), rect.top() + find_h), rect.max);
+    let r = widgets::close_rect(card);
+    let resp = ui
+        .interact(r, Id::new(("pane_close", id)), Sense::click())
+        .on_hover_text("Cerrar panel (⌘W)");
+    widgets::paint_close(ui.painter(), r, &th, resp.hovered());
+    if resp.clicked() {
+        // Enfoca este panel y cierra ése, no el que estuviera enfocado antes.
+        app.tabs[app.active].focused = id;
+        let ctx = ui.ctx().clone();
+        app.close_pane_id(id, &ctx);
+    }
+}
+
+pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
+    let focused = app.tabs[app.active].focused == id;
+    let th = app.theme.clone();
+    let font = app.font();
+    let small = FontId::monospace((app.settings.font_size - 2.0).max(8.0));
+    let multi = {
+        let mut v = Vec::new();
+        app.tabs[app.active].root.leaves(&mut v);
+        v.len() > 1
+    };
+
+    // Click anywhere in a pane focuses it.
+    let pressed_here = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| rect.contains(p)).unwrap_or(false));
+    if pressed_here && !focused && app.overlay == Overlay::None {
+        app.tabs[app.active].focused = id;
+        app.focus_input = true;
+    }
+
+    // Separadores finos entre paneles: la línea la dibuja el árbol de paneles
+    // en app.rs; aquí marcamos el borde de cada panel enfocado/inactivo.
+    if multi {
+        let p = ui.painter();
+        widgets::vsep(p, rect.right() - 0.5, rect.top(), rect.bottom(), &th);
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, th.border()));
+    }
+
+    let Some(pane) = app.panes.get(&id) else { return };
+    if pane.in_alt_screen() {
+        let cs = cell_size(ui, &font, app.settings.line_height);
+        let sb_h = statusline_h(cs);
+        // En pantalla completa: grilla y debajo sólo la statusline.
+        let grid_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - sb_h));
+        forward_mouse(app, ui, id, grid_rect, vec2(GRID_PAD_X, GRID_PAD_Y), cs, true);
+        draw_grid(app, ui, id, grid_rect, focused);
+        let sb_rect = Rect::from_min_max(pos2(rect.left(), rect.bottom() - sb_h), rect.max);
+        if focused {
+            app.input_anchor = Some(sb_rect);
+        }
+        statusline(app, ui, id, sb_rect, focused, true);
+        let content = Rect::from_min_max(rect.min, pos2(rect.right(), sb_rect.top()));
+        dim(app, ui, content, focused, multi);
+        pane_close_button(app, ui, id, rect, multi, 0.0);
+        return;
+    }
+
+    let running = pane.is_running();
+    let compact = app.settings.compact_mode;
+    let alive = pane.alive();
+    let input_lines = pane.input.lines().count().max(1) + usize::from(pane.input.ends_with('\n'));
+    let cs = cell_size(ui, &font, app.settings.line_height);
+    let line_h = cs.y;
+    let sb_h = statusline_h(cs);
+    let status_rect = Rect::from_min_max(pos2(rect.left(), rect.bottom() - sb_h), rect.max);
+    // Orden vertical: bloques / línea de comandos / statusline (Neovim).
+    let has_resume_notice = !running && pane.resume_notice.is_some();
+    const RESUME_NOTICE_H: f32 = 30.0;
+    let notice_h = if has_resume_notice { RESUME_NOTICE_H + 4.0 } else { 0.0 };
+    // El editor mide al menos la línea de texto más 4 px de aire arriba y abajo:
+    // así el caret propio (1.1× la fuente) nunca toca la regla de arriba ni la
+    // statusline, aunque la fila de celda sea más baja que la fuente.
+    let caret_h = font.size * 1.1;
+    let editor_h = (cs.y.max(caret_h + 8.0)) * input_lines.min(12) as f32;
+    let input_h = if running { 0.0 } else { notice_h + CMD_GAP + editor_h + 2.0 * CMD_BOTTOM_PAD };
+    let find_h = if focused && app.find.is_some() { 36.0 } else { 0.0 };
+
+    let find_rect = Rect::from_min_size(rect.min, vec2(rect.width(), find_h));
+    let input_top = status_rect.top() - input_h;
+    let blocks_bottom = input_top - if running { RUNNING_BOTTOM_GAP } else { 0.0 };
+    let blocks_rect = Rect::from_min_max(pos2(rect.left(), rect.top() + find_h), pos2(rect.right(), blocks_bottom));
+    let resume_notice_rect = if has_resume_notice {
+        Some(Rect::from_min_max(
+            pos2(rect.left() + PAD_X, input_top),
+            pos2(rect.right() - PAD_X, input_top + RESUME_NOTICE_H),
+        ))
+    } else {
+        None
+    };
+    let edit_rect = if running {
+        None
+    } else {
+        Some(Rect::from_min_max(
+            pos2(rect.left(), input_top + notice_h + CMD_GAP),
+            pos2(rect.right(), status_rect.top()),
+        ))
+    };
+    // El ancla se refresca cada cuadro, incluso si hay un comando en curso y
+    // no se dibuja el editor; así los overlays nunca usan un rect viejo.
+    if focused {
+        app.input_anchor = Some(edit_rect.unwrap_or(status_rect));
+    }
+
+    // Keep the pty sized to what is actually visible: the running block's
+    // header and padding are not terminal rows. Programs that paint from the
+    // bottom of the terminal (Claude Code, etc.) must fit above the statusline.
+    let reserved_v = if running {
+        let pad_y = block_pad_y(compact);
+        app.panes.get(&id).and_then(|p| p.running.as_ref()).map_or(2.0 * pad_y, |b| {
+            let info = block_info_text(b, None);
+            let (pg, cg) = block_header_galleys(
+                ui.ctx(),
+                ui.painter(),
+                &th,
+                &font,
+                &small,
+                b,
+                blocks_rect.width(),
+                &info,
+                true,
+                0.0,
+            );
+            pg.size().y.max(cg.size().y) + BLOCK_GAP + 2.0 * pad_y
+        })
+    } else {
+        0.0
+    };
+    let (rows, cols) = pty_size(blocks_rect, cs, reserved_v, PAD_X);
+    if let Some(s) = app.panes.get_mut(&id).and_then(|p| p.shell.as_mut()) {
+        s.resize(rows, cols);
+    }
+    // Bloque en ejecución con grilla: el programa también puede pedir mouse
+    // sin entrar en pantalla alternativa (htop, less con mouse, etc.).
+    if running {
+        let pad_y = block_pad_y(compact);
+        let header_h = app.panes.get(&id).and_then(|p| p.running.as_ref()).map_or(2.0 * pad_y, |b| {
+            let info = block_info_text(b, None);
+            let (pg, cg) = block_header_galleys(
+                ui.ctx(),
+                ui.painter(),
+                &th,
+                &font,
+                &small,
+                b,
+                blocks_rect.width(),
+                &info,
+                true,
+                0.0,
+            );
+            pg.size().y.max(cg.size().y) + BLOCK_GAP + pad_y
+        });
+        let grid_top = (blocks_rect.bottom() - pad_y - rows as f32 * cs.y)
+            .max((blocks_rect.top() + header_h).min(blocks_rect.bottom() - cs.y));
+        forward_mouse(app, ui, id, blocks_rect, vec2(PAD_X, grid_top - blocks_rect.top()), cs, true);
+    }
+
+    let matches = if focused && app.find.is_some() { find_matches(app, id) } else { Vec::new() };
+    if find_h > 0.0 {
+        find_bar(app, ui, find_rect, &matches, id);
+    }
+
+    // ---------------------------------------------------------- blocks
+    let timestamps = app.settings.show_block_timestamps;
+    let adapt = app.settings.adapt_colors;
+    let min_contrast = app.settings.min_contrast;
+    let mut events: Vec<BlockEvent> = Vec::new();
+    {
+        let mut child = ui.new_child(UiBuilder::new().max_rect(blocks_rect).id_salt(("blocks_ui", id)));
+        child.set_clip_rect(blocks_rect.intersect(ui.clip_rect()));
+        let pane = app.panes.get_mut(&id).unwrap();
+        let stick = pane.scroll_to_bottom;
+        let target = pane.scroll_to_block.take();
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(("blocks", id))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .content_margin(0.0)
+            .animated(false);
+        // When everything fits, there is nothing to scroll.
+        if pane.content_h > 0.0 && pane.content_h <= blocks_rect.height() {
+            sa = sa.vertical_scroll_offset(0.0);
+        }
+        pane.scroll_to_bottom = false;
+        sa.show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let n = pane.blocks.len();
+            let total_h = ui.available_height();
+            // Blocks sit on top of the input (pinned to the bottom).
+            if pane.content_h < total_h && (pane.content_h > 0.0 || n == 0) {
+                ui.add_space(total_h - pane.content_h);
+            }
+            if std::env::var("TS_DEBUG").is_ok() { eprintln!("after spacer cursor={} content_h={}", ui.cursor().top(), pane.content_h); }
+            let mut used = 0.0;
+            let selected = pane.selected_block;
+            for i in 0..n {
+                let highlighted = matches.contains(&i);
+                let r = draw_block(
+                    ui, &th, &font, &small, &mut pane.blocks[i], None, i,
+                    selected == Some(i), highlighted, compact, timestamps, multi, adapt, min_contrast,
+                    output_wrap(cols, cs.x), line_h, i + 1 < n && pane.running.is_none(), &mut events,
+                );
+                used += r.height();
+                if target == Some(i) {
+                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                }
+                let restored_end = pane.blocks[i].restored && pane.blocks.get(i + 1).map(|b| !b.restored).unwrap_or(true);
+                if restored_end {
+                    if let Some(at) = pane.restored_at {
+                        let (lr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                        let label = format!("Sesión restaurada · {}", at.format("%d/%m, %H:%M"));
+                        let g = ui.painter().layout_no_wrap(label, small.clone(), th.faint());
+                        let cy = lr.center().y;
+                        let gx = lr.center().x - g.size().x / 2.0;
+                        ui.painter().hline(egui::Rangef::new(lr.left() + PAD_X, gx - 10.0), cy, Stroke::new(1.0, th.border()));
+                        ui.painter().hline(egui::Rangef::new(gx + g.size().x + 10.0, lr.right() - PAD_X), cy, Stroke::new(1.0, th.border()));
+                        ui.painter().galley(pos2(gx, cy - g.size().y / 2.0), g, th.faint());
+                        used += 26.0;
+                    }
+                }
+            }
+            if let Some(mut rb) = pane.running.take() {
+                let live = pane.shell.as_ref().and_then(|s| s.stream.current.as_ref());
+                let empty = OutputBuffer::new();
+                let r = draw_block(
+                    ui, &th, &font, &small, &mut rb, Some(live.unwrap_or(&empty)), n,
+                    false, false, compact, timestamps, multi, adapt, min_contrast,
+                    output_wrap(cols, cs.x), line_h, true, &mut events,
+                );
+                used += r.height();
+                pane.running = Some(rb);
+            }
+            pane.content_h = used;
+            if std::env::var("TS_DEBUG").is_ok() { eprintln!("total_h={total_h} used={used} cursor={:?} max={:?}", ui.cursor().top(), ui.max_rect()); }
+            if stick {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
+        });
+    }
+
+    for e in events {
+        let Some(pane) = app.panes.get_mut(&id) else { break };
+        match e {
+            BlockEvent::Select(i) => {
+                pane.selected_block = if pane.selected_block == Some(i) { None } else { Some(i) };
+                app.tabs[app.active].focused = id;
+            }
+            BlockEvent::CopyCommand(i) => {
+                if let Some(b) = pane.blocks.get(i) {
+                    ui.ctx().copy_text(b.command.clone());
+                }
+            }
+            BlockEvent::CopyOutput(i) => {
+                if let Some(b) = pane.blocks.get(i) {
+                    ui.ctx().copy_text(b.output.plain_text());
+                }
+            }
+            BlockEvent::CopyBoth(i) => {
+                if let Some(b) = pane.blocks.get(i) {
+                    ui.ctx().copy_text(format!("{}\n{}", b.command, b.output.plain_text()));
+                }
+            }
+            BlockEvent::Reinput(i) => {
+                if let Some(b) = pane.blocks.get(i) {
+                    pane.input = b.command.clone();
+                    app.focus_input = true;
+                    app.cursor_to_end = true;
+                }
+            }
+            BlockEvent::Rerun(i) => {
+                if let Some(cmd) = pane.blocks.get(i).map(|b| b.command.clone()) {
+                    pane.run(&cmd);
+                    app.record_history(id, &cmd);
+                }
+            }
+            BlockEvent::ClosePane => {
+                let ctx = ui.ctx().clone();
+                app.close_pane_id(id, &ctx);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- running / input
+    // Aviso de reanudación (comando que se ejecutaba al cerrar la app).
+    let mut notice_action: Option<(bool, String)> = None; // (rerun, cmd)
+    if let Some(nr) = resume_notice_rect {
+        if let Some(cmd) = app.panes.get(&id).and_then(|p| p.resume_notice.clone()) {
+            ui.painter().rect_filled(nr, 0.0, th.surface());
+            ui.painter().rect_stroke(nr, 0.0, Stroke::new(1.0, th.border()), StrokeKind::Inside);
+            let label = format!("Al cerrar se estaba ejecutando `{}`", cmd);
+            let galley = ui.ctx().fonts_mut(|f| f.layout_job(LayoutJob::simple_singleline(label, small.clone(), th.muted())));
+            let text_x = nr.left() + 10.0;
+            let text_y = nr.center().y - galley.size().y / 2.0;
+            ui.painter().galley(pos2(text_x, text_y), galley, th.muted());
+
+            // Botón "Volver a ejecutar" a la derecha, y × para descartar.
+            let btn_h = nr.height() - 10.0;
+            let close_w = btn_h;
+            let rerun_w = 120.0;
+            let btn_y = nr.center().y - btn_h / 2.0;
+            let close_rect = Rect::from_min_max(
+                pos2(nr.right() - 8.0 - close_w, btn_y),
+                pos2(nr.right() - 8.0, btn_y + btn_h),
+            );
+            let rerun_rect = Rect::from_min_max(
+                pos2(close_rect.left() - 8.0 - rerun_w, btn_y),
+                pos2(close_rect.left() - 8.0, btn_y + btn_h),
+            );
+            let rerun_resp = ui.put(rerun_rect, egui::Button::new("Volver a ejecutar").small());
+            let close_resp = ui.put(close_rect, egui::Button::new("×").small());
+            if rerun_resp.clicked() {
+                notice_action = Some((true, cmd.clone()));
+            } else if close_resp.clicked() {
+                notice_action = Some((false, cmd.clone()));
+            }
+        }
+    }
+    if let Some((rerun, cmd)) = notice_action {
+        if let Some(pane) = app.panes.get_mut(&id) {
+            pane.resume_notice = None;
+            if rerun {
+                pane.run(&cmd);
+                app.record_history(id, &cmd);
+            }
+        }
+    }
+
+    if running {
+        if focused && app.overlay == Overlay::None && app.find.is_none() {
+            forward_keys(app, ui, id);
+        }
+    } else if let Some(er) = edit_rect {
+        input_area(app, ui, id, er, focused, alive);
+    }
+
+    // Statusline siempre abajo del todo, debajo de la línea de comandos.
+    // Se registra DESPUÉS del TextEdit y de los bloques: ningún widget posterior
+    // solapa su rect (la × está arriba a la derecha), así que gana el hit-test.
+    statusline(app, ui, id, status_rect, focused, true);
+
+    // Copy a selected block with ⌘C when no text is selected.
+    if focused {
+        let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
+        if copy {
+            if let Some(p) = app.panes.get(&id) {
+                if let Some(b) = p.selected_block.and_then(|i| p.blocks.get(i)) {
+                    let has_text_sel = ui.ctx().memory(|m| m.focused().is_some());
+                    if !has_text_sel {
+                        ui.ctx().copy_text(format!("{}\n{}", b.command, b.output.plain_text()));
+                    }
+                }
+            }
+        }
+    }
+
+    let content = Rect::from_min_max(rect.min, pos2(rect.right(), status_rect.top()));
+    dim(app, ui, content, focused, multi);
+    pane_close_button(app, ui, id, rect, multi, find_h);
+}
+
+fn dim(app: &App, ui: &egui::Ui, rect: Rect, focused: bool, multi: bool) {
+    if multi && !focused && app.settings.dim_inactive_panes {
+        let c = app.theme.background;
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 90));
+    }
+}
+
+/// Efecto de elegir un item de un selector, según el estado del panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusClick {
+    /// Sin programa: `cd` / `git checkout` / `nvm use` en el shell.
+    Picker,
+    /// Con programa en curso: nueva pestaña en la carpeta elegida, o en la
+    /// carpeta actual para aplicar `nvm use` sin interrumpir el programa.
+    NewTab,
+    /// Archivo con programa en curso: copiar la ruta al portapapeles.
+    CopyPath,
+    /// Rama con programa en curso: checkout en segundo plano.
+    CheckoutBackground,
+}
+
+/// Decisión pura: qué hacer al elegir `kind` (is_dir sólo aplica a Dir).
+pub(crate) fn statusline_click(kind: PickerKind, running: bool, is_dir: bool) -> StatusClick {
+    if !running {
+        return StatusClick::Picker;
+    }
+    match kind {
+        PickerKind::Dir => if is_dir { StatusClick::NewTab } else { StatusClick::CopyPath },
+        PickerKind::Branch => StatusClick::CheckoutBackground,
+        PickerKind::Node => StatusClick::NewTab,
+    }
+}
+
+/// Se pierde el clic si hay un overlay o una búsqueda abiertos (el popup está
+/// por encima). Ningún segmento queda deshabilitado por el estado del programa.
+pub(crate) fn statusline_can_click(_kind: PickerKind, _running: bool, overlay_open: bool, find_open: bool) -> bool {
+    !overlay_open && !find_open
+}
+
+/// Los tooltips viven en una capa por encima de los popups: mientras haya un
+/// selector abierto no se registran, para que no se dibujen sobre él.
+fn picker_tooltips_off(app: &App) -> bool {
+    matches!(
+        app.overlay,
+        Overlay::NodePicker { .. } | Overlay::DirPicker { .. } | Overlay::BranchPicker { .. }
+    )
+}
+
+// --------------------------------------------------------- statusline lualine
+
+/// Un segmento de la statusline: texto por piezas (para colores mixtos),
+/// fuente, color de píldora (sólo si `sep == Sep::Pill`), icono y aire posterior.
+struct StatusSeg {
+    parts: Vec<(String, Color32)>,
+    font: FontId,
+    bg: Color32,
+    fg: Color32,
+    sep: Sep,
+    gap_after: f32,
+    icon: Option<PickerKind>,
+    tip: &'static str,
+}
+
+impl StatusSeg {
+    fn width(&self, p: &egui::Painter, cell: f32) -> f32 {
+        let text_w: f32 = self
+            .parts
+            .iter()
+            .map(|(t, _)| p.layout_no_wrap(t.clone(), self.font.clone(), Color32::WHITE).size().x)
+            .sum();
+        let icon_w = if self.icon.is_some() { cell.max(10.0) + STATUS_ICON_GAP } else { 0.0 };
+        let pad = if self.sep == Sep::Pill { 2.0 * widgets::STATUS_PILL_PAD_X } else { 0.0 };
+        icon_w + text_w + pad
+    }
+}
+
+/// Pinta los segmentos en `x0`. No hay flechas: el modo y la hora son píldoras
+/// redondeadas del mismo color; el resto son icono + texto sobre el fondo de
+/// la statusline. Devuelve los rects clickeables (iconos) en orden.
+fn paint_status_segments(
+    p: &egui::Painter,
+    row: Rect,
+    segs: &[StatusSeg],
+    cell: f32,
+    x0: f32,
+    _base_bg: Color32,
+) -> Vec<(PickerKind, Rect, &'static str)> {
+    let mid = row.center().y;
+    let pill_h = (row.height() - 2.0 * widgets::STATUS_PILL_MARGIN_Y).max(4.0);
+    let mut rects: Vec<Rect> = Vec::with_capacity(segs.len());
+    let mut x = x0;
+    for s in segs {
+        let r = Rect::from_min_max(pos2(x, row.top()), pos2(x + s.width(p, cell), row.bottom()));
+        rects.push(r);
+        x = r.right() + s.gap_after;
+    }
+    let mut clickables = Vec::new();
+    for (s, r) in segs.iter().zip(rects) {
+        let pill = s.sep == Sep::Pill;
+        let pad = if pill { widgets::STATUS_PILL_PAD_X } else { 0.0 };
+        if pill {
+            let pr = Rect::from_min_max(pos2(r.left(), mid - pill_h * 0.5), pos2(r.right(), mid + pill_h * 0.5));
+            p.rect_filled(pr, widgets::STATUS_PILL_RADIUS, s.bg);
+        }
+        let mut tx = r.left() + pad;
+        if s.icon.is_some() {
+            tx += cell.max(10.0) + STATUS_ICON_GAP;
+        }
+        for (text, color) in &s.parts {
+            let g = p.layout_no_wrap(text.clone(), s.font.clone(), *color);
+            p.galley(pos2(tx, mid - g.size().y * 0.5), g, *color);
+            tx += p.layout_no_wrap(text.clone(), s.font.clone(), Color32::WHITE).size().x;
+        }
+        if let Some(kind) = s.icon {
+            seg_icon(p, r, kind, s.fg, cell, pad);
+            clickables.push((kind, r, s.tip));
+        }
+    }
+    clickables
+}
+
+/// Icono painter dentro del padding izquierdo de un segmento (sin pisar el texto).
+fn seg_icon(p: &egui::Painter, r: Rect, kind: PickerKind, color: Color32, cell: f32, pad: f32) {
+    let size = cell.max(10.0);
+    let icon = Rect::from_center_size(pos2(r.left() + pad + size * 0.5, r.center().y), vec2(size, size));
+    match kind {
+        PickerKind::Node => icons::hexagon(p, icon, color),
+        PickerKind::Dir => icons::folder(p, icon, color),
+        PickerKind::Branch => icons::branch(p, icon, color),
+    }
+}
+
+/// Modo de la sección A y su color, como en una statusline de Neovim.
+fn mode_and_color(th: &Theme, app: &App, id: PaneId) -> (&'static str, Color32) {
+    let pane = &app.panes[&id];
+    if pane.in_alt_screen() {
+        ("TERMINAL", th.ansi[5])
+    } else if pane.is_running() {
+        ("EJECUTANDO", th.ansi[3])
+    } else if !pane.input.is_empty() {
+        ("INSERT", th.ansi[2])
+    } else {
+        ("NORMAL", widgets::statusline_colors(th).mode_bg)
+    }
+}
+
+/// Statusline de un panel: A modo, B rama/git, C ruta; a la derecha node y
+/// hora. Reemplaza la fila de chips y conserva los anclajes de los popups.
+fn statusline(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: PaneId,
+    rect: Rect,
+    focused: bool,
+    interactive: bool,
+) {
+    let th = app.theme.clone();
+    let c = widgets::statusline_colors(&th);
+    let p = ui.painter().clone();
+    let font = app.ui_font(0.0);
+    let bold = app.ui_bold(0.0);
+
+    // Colores del panel enfocado (incluso con su popup abierto); los paneles
+    // inactivos van en c_bg/muted como una statusline inactiva de lualine.
+    let active = focused && interactive;
+    // Un programa en curso (también en pantalla completa) tiene el teclado,
+    // pero la statusline sigue siendo clickeable: las decisiones de qué hacer
+    // con cada selector se toman en `statusline_click`.
+    let running = app.panes.get(&id).map(|p| p.is_running() || p.in_alt_screen()).unwrap_or(false);
+    let overlay_open = app.overlay != Overlay::None;
+    let find_open = app.find.is_some();
+
+    let cell = p.layout_no_wrap("M".to_string(), app.font(), Color32::WHITE).size().x;
+    // 8 px de margen a cada lado: la statusline no se pega al separador del
+    // panel. Línea superior 1 px en TODOS los paneles.
+    p.rect_filled(rect, 0.0, c.c_bg);
+    let row = Rect::from_min_max(
+        pos2(rect.left() + STATUS_MARGIN_X, rect.top()),
+        pos2(rect.right() - STATUS_MARGIN_X, rect.bottom()),
+    );
+
+    let (cwd, branch, node, git_status) = {
+        let pane = &app.panes[&id];
+        (short_path(&pane.cwd_string()), pane.git_branch.clone(), pane.node_version.clone(), pane.git_status)
+    };
+    let path = context::short_chip_path(&cwd);
+
+    if !active {
+        // lualine inactive: sólo icono de carpeta + ruta, en muted sobre c_bg.
+        let max = (row.width() - cell).max(cell + 12.0);
+        let path = widgets::truncate_left(&p, &path, font.clone(), c.c_fg, max);
+        let seg = StatusSeg {
+            parts: vec![(path, c.c_fg)],
+            font: font.clone(),
+            bg: c.c_bg,
+            fg: c.c_fg,
+            sep: Sep::None,
+            gap_after: 0.0,
+            icon: Some(PickerKind::Dir),
+            tip: "Cambiar directorio",
+        };
+        let clickables = paint_status_segments(&p, row, &[seg], cell, row.left(), c.c_bg);
+        // La regla va encima de todo el ancho, también de los segmentos.
+        p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, th.border()));
+        // Los paneles inactivos también pueden abrir el selector de directorio.
+        for (kind, r, tip_text) in clickables {
+            let clickable = kind == PickerKind::Dir
+                && statusline_can_click(kind, running, overlay_open, find_open);
+            if clickable && ui.input(|i| i.pointer.hover_pos()).map(|pos| r.contains(pos)).unwrap_or(false) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let resp = ui.interact(r, Id::new(("statusline", id, kind)), Sense::click());
+            if clickable && resp.clicked() {
+                // `pressed_here` ya enfocó este panel antes de este cuadro.
+                context::open_statusline_picker(app, ui.ctx(), kind);
+            }
+            if !picker_tooltips_off(app) {
+                resp.on_hover_text(tip_text);
+            }
+            app.chip_anchors.insert(kind, r);
+        }
+        return;
+    }
+
+    let (mode_text, mode_color) = mode_and_color(&th, app, id);
+    let mode_fg = widgets::readable_on(mode_color, th.background);
+
+    let measure = |text: &str, f: &FontId| p.layout_no_wrap(text.to_string(), f.clone(), Color32::WHITE).size().x;
+    let gap = STATUS_SEG_GAP;
+    let icon_w = cell.max(10.0) + STATUS_ICON_GAP;
+    let pill_pad = widgets::STATUS_PILL_PAD_X;
+    let mode_w = 2.0 * pill_pad + measure(mode_text, &bold);
+    let branch_w = if branch.is_empty() { 0.0 } else { icon_w + measure(&branch, &font) };
+    let mut git_parts: Vec<(String, Color32)> = Vec::new();
+    if let Some(gs) = git_status {
+        if gs.files_changed > 0 || gs.insertions > 0 || gs.deletions > 0 {
+            git_parts.push((format!("+{}", gs.insertions), th.success()));
+            git_parts.push((format!(" ~{}", gs.files_changed), th.ansi[3]));
+            git_parts.push((format!(" -{}", gs.deletions), th.error()));
+        }
+    }
+    let git_w = git_parts.iter().map(|(t, _)| measure(t, &font)).sum::<f32>();
+    let ver = node.trim_start_matches('v');
+    let node_text = if ver.is_empty() { String::new() } else { format!("v{ver}") };
+    let node_w = if node_text.is_empty() { 0.0 } else { icon_w + measure(&node_text, &font) };
+    let time = chrono::Local::now().format("%H:%M").to_string();
+    let time_w = 2.0 * pill_pad + measure(&time, &bold);
+    let path_min = icon_w + measure("…", &font) + 8.0;
+
+    // Anchos de los grupos de la derecha: node y hora con 16 px entre ellos.
+    let right_total = |show_node: bool, show_time: bool| -> f32 {
+        (if show_node { node_w + if show_time { gap } else { 0.0 } } else { 0.0 })
+            + if show_time { time_w } else { 0.0 }
+    };
+    // Prioridad: modo > rama > ruta > node > hora. Antes de truncar la rama
+    // se esconden hora, node y el diff de git; el modo nunca se toca.
+    let recalc = |has_branch: bool, show_git: bool, show_node: bool, show_time: bool| -> f32 {
+        mode_w + gap
+            + if has_branch { branch_w + gap } else { 0.0 }
+            + if show_git { git_w + gap } else { 0.0 }
+            + path_min + gap
+            + right_total(show_node, show_time)
+    };
+    let has_branch = !branch.is_empty();
+    let mut show_time = true;
+    let mut show_node = node_w > 0.0;
+    let mut show_git = git_w > 0.0;
+    let mut total = recalc(has_branch, show_git, show_node, show_time);
+    if total > row.width() { show_time = false; total = recalc(has_branch, show_git, show_node, show_time); }
+    if total > row.width() { show_node = false; total = recalc(has_branch, show_git, show_node, show_time); }
+    if total > row.width() { show_git = false; total = recalc(has_branch, show_git, show_node, show_time); }
+
+    let mut branch_disp = branch.clone();
+    let mut bw = branch_w;
+    if total > row.width() {
+        let others = recalc(false, show_git, show_node, show_time);
+        let budget = ((row.width() - others - gap).max(icon_w + 12.0) - icon_w).max(0.0);
+        branch_disp = truncate_right_text(&p, &branch, &font, c.b_fg, budget);
+        bw = icon_w + measure(&branch_disp, &font);
+    }
+    let left_before_path = mode_w + gap
+        + if has_branch { bw + gap } else { 0.0 }
+        + if show_git { git_w + gap } else { 0.0 };
+    let path_budget = (row.width() - left_before_path - gap - right_total(show_node, show_time)).max(path_min);
+    let path_disp = widgets::truncate_left(&p, &path, font.clone(), c.c_fg, (path_budget - icon_w).max(0.0));
+
+    let mut left: Vec<StatusSeg> = Vec::new();
+    left.push(StatusSeg {
+        parts: vec![(mode_text.to_string(), mode_fg)],
+        font: bold.clone(), bg: mode_color, fg: mode_fg, sep: Sep::Pill, gap_after: gap,
+        icon: None, tip: "",
+    });
+    if has_branch {
+        left.push(StatusSeg {
+            parts: vec![(branch_disp, c.b_fg)],
+            font: font.clone(), bg: c.b_bg, fg: c.b_fg, sep: Sep::None, gap_after: gap,
+            icon: Some(PickerKind::Branch), tip: "Cambiar rama",
+        });
+    }
+    if show_git {
+        left.push(StatusSeg {
+            parts: git_parts, font: font.clone(), bg: c.b_bg, fg: c.b_fg,
+            sep: Sep::None, gap_after: gap, icon: None, tip: "",
+        });
+    }
+    left.push(StatusSeg {
+        parts: vec![(path_disp, c.c_fg)],
+        font: font.clone(), bg: c.c_bg, fg: c.c_fg, sep: Sep::None, gap_after: 0.0,
+        icon: Some(PickerKind::Dir), tip: "Cambiar directorio",
+    });
+
+    let mut right: Vec<StatusSeg> = Vec::new();
+    if show_node {
+        right.push(StatusSeg {
+            parts: vec![(node_text, c.b_fg)],
+            font: font.clone(), bg: c.b_bg, fg: c.b_fg, sep: Sep::None,
+            gap_after: if show_time { gap } else { 0.0 },
+            icon: Some(PickerKind::Node), tip: "Cambiar versión de Node",
+        });
+    }
+    if show_time {
+        right.push(StatusSeg {
+            parts: vec![(time, mode_fg)],
+            font: bold.clone(), bg: mode_color, fg: mode_fg, sep: Sep::Pill, gap_after: 0.0,
+            icon: None, tip: "",
+        });
+    }
+    let right_w: f32 = right.iter().map(|s| s.width(&p, cell) + s.gap_after).sum();
+    let rx = row.right() - right_w;
+    let mut clickables = paint_status_segments(&p, row, &left, cell, row.left(), c.c_bg);
+    clickables.extend(paint_status_segments(&p, row, &right, cell, rx, c.c_bg));
+    // ---------------------------------------------------- hover / clics / anclas
+    let hover_tint = if th.dark { Color32::from_white_alpha(24) } else { Color32::from_black_alpha(18) };
+    let mut clicks: Vec<PickerKind> = Vec::new();
+    for (kind, r, tip_text) in clickables {
+        let clickable = statusline_can_click(kind, running, overlay_open, find_open);
+        if active && clickable && ui.input(|i| i.pointer.hover_pos()).map(|pos| r.contains(pos)).unwrap_or(false) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            p.rect_filled(r, 0.0, hover_tint);
+        }
+        // Id estable por panel y segmento: el hit-test sobrevive a los cuadros.
+        let resp = ui.interact(r, Id::new(("statusline", id, kind)), Sense::click());
+        if clickable && resp.clicked() {
+            clicks.push(kind);
+        }
+        if !picker_tooltips_off(app) {
+            resp.on_hover_text(tip_text);
+        }
+        if focused && interactive {
+            app.chip_anchors.insert(kind, r);
+        }
+    }
+    // Regla superior a todo el ancho, por encima de segmentos y realces.
+    p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, th.border()));
+    // Aviso breve de un checkout en segundo plano que falló (4 s).
+    if let Some(msg) = context::statusline_notice(ui.ctx(), id) {
+        p.rect_filled(row, 0.0, c.c_bg);
+        p.text(
+            pos2(row.left() + cell, row.center().y),
+            Align2::LEFT_CENTER,
+            format!("⚠ {msg}"),
+            font.clone(),
+            th.error(),
+        );
+    }
+    for kind in clicks {
+        context::open_statusline_picker(app, ui.ctx(), kind);
+    }
+}
+
+/// Layouter del editor de comandos: resalta la primera palabra de cada
+/// comando (si existe, verde de éxito y negrita), flags, cadenas y operadores.
+/// El resultado se memoiza por texto para no retokenizar en cada cuadro.
+fn input_layouter(
+    th: Theme,
+    font: FontId,
+    cwd: std::path::PathBuf,
+) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley> {
+    let bold = crate::fonts::mono_bold(font.size);
+    let flag_color = mix(th.muted(), th.ansi[6], 0.45);
+    let string_color = mix(th.foreground, th.ansi[3], 0.8);
+    let mut cache: (String, Vec<(Range<usize>, crate::cmdcheck::Kind)>) = (String::new(), Vec::new());
+    move |ui, buf, wrap_width| {
+        let text = buf.as_str();
+        if cache.0 != text {
+            cache.0 = text.to_string();
+            cache.1 = crate::cmdcheck::highlight_in(text, &cwd);
+        }
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = wrap_width;
+        if cache.1.is_empty() {
+            job.append("", 0.0, TextFormat { font_id: font.clone(), color: th.foreground, ..Default::default() });
+        }
+        for (range, kind) in &cache.1 {
+            let (color, font_id) = match kind {
+                crate::cmdcheck::Kind::Command => (th.success(), bold.clone()),
+                crate::cmdcheck::Kind::CommandMissing => (th.foreground, font.clone()),
+                crate::cmdcheck::Kind::Flag => (flag_color, font.clone()),
+                crate::cmdcheck::Kind::String => (string_color, font.clone()),
+                crate::cmdcheck::Kind::Operator => (th.accent, font.clone()),
+                crate::cmdcheck::Kind::Plain => (th.foreground, font.clone()),
+            };
+            job.append(&text[range.clone()], 0.0, TextFormat { font_id, color, ..Default::default() });
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    }
+}
+
+fn input_area(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: bool, alive: bool) {
+    let th = app.theme.clone();
+    let font = app.font();
+    if focused {
+        crate::cmdcheck::refresh_if_stale();
+    }
+    // Cmdline de Neovim: misma regla de 1 px que la statusline, en TODOS los
+    // paneles con input (activo o inactivo).
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, th.border()));
+    // Cmdline de Neovim: prefijo en acento y texto sin caja ni fondo.
+    let prompt_x = rect.left() + PAD_X;
+    let prompt = "❯ ";
+    let prompt_w = ui.painter().layout_no_wrap(prompt.to_string(), font.clone(), th.accent).size().x;
+    let spawn_error = app.panes[&id].spawn_error.clone();
+    let y = rect.top() + 2.0;
+
+    if let Some(err) = spawn_error {
+        ui.painter().text(pos2(rect.left() + PAD_X, y), egui::Align2::LEFT_TOP, format!("No se pudo iniciar el intérprete: {err}"), font.clone(), th.error());
+        return;
+    }
+    if !alive {
+        ui.painter().text(
+            pos2(rect.left() + PAD_X, y),
+            egui::Align2::LEFT_TOP,
+            "La sesión terminó. Presiona Enter para iniciar una nueva sesión.",
+            font.clone(),
+            th.muted(),
+        );
+        if focused && app.overlay == Overlay::None && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            app.do_action(Action::RestartSession, &ui.ctx().clone());
+        }
+        return;
+    }
+
+    let edit_id = Id::new(("input", id));
+    let overlay_ok = matches!(app.overlay, Overlay::None | Overlay::History { .. } | Overlay::Completions { .. });
+    let kb = focused && overlay_ok && app.find.is_none();
+    let suggestion: Option<String> = if app.settings.autosuggestions {
+        app.history.suggest(&app.panes[&id].input).map(|s| s.to_string())
+    } else {
+        None
+    };
+    let cursor_at_end = egui::TextEdit::load_state(ui.ctx(), edit_id)
+        .and_then(|s| s.cursor.char_range())
+        .map(|r| r.primary.index.0 >= app.panes[&id].input.chars().count())
+        .unwrap_or(true);
+
+    // Keys the input handles before the editor sees them.
+    if kb {
+        let ctx = ui.ctx().clone();
+        let mut run: Option<String> = None;
+        let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
+        let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
+        let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let tab = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        let ctrl_c = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::C));
+        let ctrl_l = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::L));
+        let accept_sugg = suggestion.is_some()
+            && cursor_at_end
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight) || i.consume_key(Modifiers::CTRL, Key::F) || i.consume_key(Modifiers::NONE, Key::End));
+
+        let input_now = app.panes[&id].input.clone();
+        match &mut app.overlay {
+            Overlay::History { selected, .. } => {
+                let n = app.history.search(&input_now).len();
+                if up && *selected + 1 < n {
+                    *selected += 1;
+                }
+                let mut close = esc;
+                if down {
+                    if *selected == 0 {
+                        close = true;
+                    } else {
+                        *selected -= 1;
+                    }
+                }
+                let sel = *selected;
+                if close {
+                    app.overlay = Overlay::None;
+                }
+                if enter || tab {
+                    if let Some(e) = app.history.search(&input_now).get(sel) {
+                        let c = e.command.clone();
+                        app.panes.get_mut(&id).unwrap().input = c;
+                        app.cursor_to_end = true;
+                    }
+                    app.overlay = Overlay::None;
+                }
+            }
+            Overlay::Completions { items, selected, replace_from } => {
+                if up && *selected > 0 {
+                    *selected -= 1;
+                }
+                if down || tab {
+                    *selected = (*selected + 1) % items.len().max(1);
+                }
+                if esc {
+                    app.overlay = Overlay::None;
+                } else if enter {
+                    if let Some(item) = items.get(*selected).cloned() {
+                        let from = *replace_from;
+                        let p = app.panes.get_mut(&id).unwrap();
+                        p.input.truncate(from);
+                        p.input.push_str(&item);
+                        app.cursor_to_end = true;
+                    }
+                    app.overlay = Overlay::None;
+                }
+            }
+            _ => {
+                if up && !input_now.contains('\n') {
+                    app.overlay = Overlay::History { query: String::new(), selected: 0 };
+                }
+                if esc {
+                    if let Some(p) = app.panes.get_mut(&id) {
+                        p.selected_block = None;
+                    }
+                }
+                if tab {
+                    complete(app, id);
+                }
+                if enter {
+                    if !input_now.trim().is_empty() {
+                        run = Some(input_now.clone());
+                    }
+                }
+            }
+        }
+        if accept_sugg {
+            if let Some(s) = &suggestion {
+                app.panes.get_mut(&id).unwrap().input.push_str(s);
+                app.cursor_to_end = true;
+            }
+        }
+        if ctrl_c {
+            app.panes.get_mut(&id).unwrap().input.clear();
+            app.overlay = Overlay::None;
+        }
+        if ctrl_l {
+            app.do_action(Action::ClearBlocks, &ctx);
+        }
+        if let Some(cmd) = run {
+            let p = app.panes.get_mut(&id).unwrap();
+            p.input.clear();
+            p.run(&cmd);
+            app.record_history(id, &cmd);
+            app.overlay = Overlay::None;
+        }
+    }
+
+    // Centrado visual: egui centra el RECT del galley, no la tinta. Las
+    // ascendas de la fuente pesan más que las descendas, así que la tinta queda
+    // unos píxeles por encima del punto medio. Medimos el centro real del
+    // galley (todas las filas, también con Shift+Enter) y bajamos el editor lo
+    // justo para que la tinta quede exactamente a mitad entre la regla y la
+    // statusline. El prefijo se pinta con el mismo galley para compartir base.
+    let mut job = LayoutJob::default();
+    job.append(&app.panes[&id].input, 0.0, TextFormat { font_id: font.clone(), color: th.foreground, ..Default::default() });
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let galley_h = galley.size().y.max(1.0);
+    let ink = galley.rows.iter().fold(None, |acc: Option<Rect>, row| {
+        let b = row.visuals.mesh_bounds;
+        if b.min.x.is_finite() && b.max.x > b.min.x && b.max.y > b.min.y {
+            Some(acc.map_or(b, |r| r.union(b)))
+        } else {
+            acc
+        }
+    });
+    let ink_mid = ink.map_or(galley_h * 0.5, |r| (r.min.y + r.max.y) * 0.5);
+    let shift = (galley_h * 0.5 - ink_mid).clamp(0.0, 6.0);
+    let rect = rect.translate(vec2(0.0, shift));
+
+    // The editor, desplazado tras el prefijo de la cmdline. El prefijo y el
+    // texto comparten la misma línea base; así el caret propio queda centrado
+    // con la línea de escritura, lejos de la regla y de la statusline.
+    let prompt_galley = ui.painter().layout_no_wrap(prompt.to_string(), font.clone(), th.accent);
+    ui.painter().galley(pos2(prompt_x, rect.center().y - galley_h * 0.5), prompt_galley, th.accent);
+    // El TextEdit se ubica arriba de su rect: le damos exactamente el alto del
+    // galley, centrado en la franja, para que el texto quede al medio.
+    let top = (rect.center().y - galley_h * 0.5).max(rect.top());
+    let edit_rect = Rect::from_min_max(pos2(prompt_x + prompt_w, top), pos2(rect.right() - PAD_X, (top + galley_h).min(rect.bottom()).max(top + 1.0)));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect).id_salt(("input_ui", id)));
+    // El caret de egui mide la fila completa (+3 px) y puede pasar del doble
+    // del alto de la fuente. Lo desactivamos aquí y pintamos uno del alto de
+    // la línea de texto, centrado y siempre dentro del editor.
+    child.visuals_mut().text_cursor.stroke = Stroke::NONE;
+    let pane = app.panes.get_mut(&id).unwrap();
+    let before = pane.input.clone();
+    let cwd = pane.cwd.clone();
+    let mut layouter = input_layouter(th.clone(), font.clone(), cwd);
+    let output = egui::TextEdit::multiline(&mut pane.input)
+        .id(edit_id)
+        .font(font.clone())
+        .frame(egui::Frame::NONE)
+        .align(egui::Align2::LEFT_CENTER)
+        .desired_rows(1)
+        .desired_width(f32::INFINITY)
+        .lock_focus(true)
+        .text_color(th.foreground)
+        .layouter(&mut layouter)
+        .show(&mut child);
+    if pane.input != before {
+        pane.selected_block = None;
+        if let Overlay::History { selected, .. } = &mut app.overlay {
+            *selected = 0;
+        }
+        if matches!(app.overlay, Overlay::Completions { .. }) {
+            app.overlay = Overlay::None;
+        }
+    }
+    if kb && (app.focus_input || !output.response.has_focus()) && app.overlay_allows_input_focus() {
+        output.response.request_focus();
+        app.focus_input = false;
+    }
+    if app.cursor_to_end && focused {
+        let len = app.panes[&id].input.chars().count();
+        let mut state = output.state.clone();
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(len))));
+        state.store(ui.ctx(), edit_id);
+        app.cursor_to_end = false;
+        ui.ctx().request_repaint();
+    }
+    // Caret propio: 2 px de ancho y 1.1× el alto de la fuente (en vez de la
+    // fila completa + 3 px que dibuja egui), centrado en la línea de texto y
+    // confinado al editor con 4 px de aire arriba y abajo. El placeholder se
+    // pinta después, con separación del caret.
+    if output.response.has_focus() && ui.input(|i| i.focused) {
+        if let Some(range) = output.state.cursor.range(&output.galley) {
+            let cp = output.galley.pos_from_cursor(range.primary);
+            let row_h = output.galley.rows.first().map(|r| r.row.size.y).unwrap_or(font.size * 1.1);
+            let row_bottom = if cp.max.y > cp.min.y { cp.max.y } else { cp.min.y + row_h };
+            let half = (font.size * 0.55).min(((rect.height() - 8.0) * 0.5).max(1.0));
+            let cy = (output.galley_pos.y + (cp.min.y + row_bottom) * 0.5)
+                .clamp(rect.top() + 4.0 + half, rect.bottom() - 4.0 - half);
+            let cx = (output.galley_pos.x - output.galley.rect.left() + cp.min.x)
+                .clamp(edit_rect.left() + 1.0, edit_rect.right() - 1.0);
+            ui.painter().line_segment(
+                [pos2(cx, cy - half), pos2(cx, cy + half)],
+                Stroke::new(2.0, th.accent),
+            );
+            if before.is_empty() {
+                ui.painter().text(
+                    pos2(cx + 6.0, output.galley_pos.y + cp.min.y),
+                    egui::Align2::LEFT_TOP,
+                    "Escribe un comando…",
+                    font.clone(),
+                    th.faint(),
+                );
+            }
+        }
+    }
+    // Ghost autosuggestion after the text.
+    if focused && cursor_at_end {
+        if let Some(s) = suggestion.as_ref().filter(|_| !app.panes[&id].input.is_empty()) {
+            if let Some(last) = output.galley.rows.last() {
+                let p = output.galley_pos + vec2(last.pos.x + last.row.size.x, last.pos.y);
+                let first_line = s.lines().next().unwrap_or("");
+                ui.painter().text(p, egui::Align2::LEFT_TOP, first_line, font.clone(), th.faint());
+            }
+        }
+    }
+}
+
+/// Tab completion: files and folders for the word under the cursor, and
+/// commands from PATH for the first word.
+fn complete(app: &mut App, id: PaneId) {
+    let Some(p) = app.panes.get_mut(&id) else { return };
+    let input = p.input.clone();
+    let word_start = input.rfind(|c: char| c == ' ' || c == '\n').map(|i| i + 1).unwrap_or(0);
+    let word = &input[word_start..];
+    let first_word = !input[..word_start].chars().any(|c| !c.is_whitespace());
+    let mut items: Vec<String> = Vec::new();
+    if first_word && !word.contains('/') && !word.is_empty() {
+        if let Ok(path) = std::env::var("PATH") {
+            for dir in path.split(':') {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        if n.starts_with(word) && !items.contains(&n) {
+                            items.push(n);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Paths.
+    let expanded = if let Some(rest) = word.strip_prefix('~') {
+        format!("{}{}", dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default(), rest)
+    } else {
+        word.to_string()
+    };
+    let (dir_part, name_part) = match expanded.rfind('/') {
+        Some(i) => (&expanded[..=i], &expanded[i + 1..]),
+        None => ("", expanded.as_str()),
+    };
+    let word_dir_prefix = match word.rfind('/') {
+        Some(i) => &word[..=i],
+        None => "",
+    };
+    let base = if dir_part.starts_with('/') { std::path::PathBuf::from(dir_part) } else { p.cwd.join(dir_part) };
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        let mut v: Vec<String> = Vec::new();
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(name_part) && (name_part.starts_with('.') || !n.starts_with('.')) {
+                let is_dir = e.path().is_dir();
+                let esc = n.replace(' ', "\\ ");
+                v.push(format!("{word_dir_prefix}{esc}{}", if is_dir { "/" } else { "" }));
+            }
+        }
+        v.sort();
+        items.extend(v);
+    }
+    items.sort();
+    items.dedup();
+    if items.is_empty() {
+        return;
+    }
+    if items.len() == 1 {
+        p.input.truncate(word_start);
+        p.input.push_str(&items[0]);
+        if !items[0].ends_with('/') {
+            p.input.push(' ');
+        }
+        app.cursor_to_end = true;
+        return;
+    }
+    // Longest common prefix first, then show the menu.
+    let mut prefix = items[0].clone();
+    for it in &items[1..] {
+        while !it.starts_with(&prefix) {
+            prefix.pop();
+        }
+    }
+    if prefix.len() > word.len() {
+        p.input.truncate(word_start);
+        p.input.push_str(&prefix);
+        app.cursor_to_end = true;
+    }
+    items.truncate(200);
+    app.overlay = Overlay::Completions { items, selected: 0, replace_from: word_start };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texto_de_programas_cumple_contraste_minimo() {
+        let th = crate::theme::by_name("TokyoNight");
+        let font = FontId::monospace(13.0);
+        let lin = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let ratio = |c: Color32| {
+            let (a, b) = (lum(c), lum(th.background));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        use crate::term::TColor;
+        for fg in [TColor::Idx(0), TColor::Idx(8), TColor::Rgb(40, 40, 56)] {
+            let style = Style { fg: Some(fg), ..Default::default() };
+            let fmt = text_format(&th, &font, &style, false, 4.5, 16.0);
+            assert!(ratio(fmt.color) >= 4.5, "contraste insuficiente para {fg:?}: {:?}", fmt.color);
+        }
+        // Desactivado (1.0) deja el ANSI negro exactamente como viene del programa.
+        let negro = Style { fg: Some(TColor::Idx(0)), ..Default::default() };
+        assert_eq!(text_format(&th, &font, &negro, false, 1.0, 16.0).color, th.ansi[0]);
+        // Dim se atenúa pero mantiene un piso de 3:1.
+        let atenuado = Style { fg: Some(TColor::Idx(0)), dim: true, ..Default::default() };
+        assert!(ratio(text_format(&th, &font, &atenuado, false, 4.5, 16.0).color) >= 3.0);
+    }
+
+    #[test]
+    fn comando_largo_se_envuelve_completo_con_prompt_largo_y_ancho_angosto() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut result = None;
+        let out = ctx.run_ui(raw, |ui| {
+            let p = ui.painter().clone();
+            let font = FontId::monospace(13.0);
+            // Prompt largo + metadata a la derecha + panel angosto: queda muy
+            // poco sitio en la primera línea y mucho texto por envvolver.
+            let prompt = " ~/proyectos (git:feature/pane-ui)  ";
+            let prompt_w = p.layout_no_wrap(prompt.to_string(), font.clone(), Color32::WHITE).size().x;
+            let content_w = 300.0;
+            let first_w = (content_w - prompt_w - 110.0).max(48.0);
+            let rest_w = (content_w - prompt_w).max(48.0);
+            let command = "cd '/Users/ana/proyectos/Frontend' && npm run build -- --watch";
+            let width = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+            let lines = split_command_lines(command, &width, first_w, rest_w);
+            assert!(lines.len() > 2, "debe envolver en varias líneas: {lines:?}");
+
+            // Ninguna parte del comando se recorta: al quitar los espacios que
+            // se insertan al partir, el texto resultante es el original.
+            let sin_espacios = |s: &str| s.chars().filter(|c| *c != ' ').collect::<String>();
+            assert_eq!(sin_espacios(&lines.concat()), sin_espacios(command));
+            for frag in ["Frontend", "npm", "build", "--watch", "/Users/ana/proyectos"] {
+                assert!(sin_espacios(&lines.concat()).contains(&sin_espacios(frag)), "falta {frag:?} en {lines:?}");
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let limit = if i == 0 { first_w } else { rest_w };
+                assert!(width(line) <= limit + 1.0, "línea {i} demasiado ancha: {line:?}");
+            }
+
+            // El galley usa exactamente esas líneas: el alto reservado coincide
+            // con lo que se dibuja y nada se corta en el borde del panel.
+            let job = command_job(&p, command, &font, Color32::WHITE, first_w, rest_w);
+            let galley = ctx.fonts_mut(|f| f.layout_job(job));
+            result = Some((lines, galley, rest_w));
+        });
+        out.drop_without_applying_deltas();
+        let (lines, galley, rest_w) = result.unwrap();
+        assert_eq!(galley.rows.len(), lines.len());
+        assert!(galley.size().x <= rest_w + 1.0);
+        assert!((galley.size().y / 15.0 - lines.len() as f32).abs() < 0.1);
+    }
+
+    #[test]
+    fn pty_rows_fit_visible_area() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 300.0));
+        // 20 px de padding a cada lado -> 38 columnas; 300/15 -> 20 filas.
+        assert_eq!(pty_size(area, vec2(20.0, 15.0), 0.0, PAD_X), (20, 38));
+        // El encabezado del bloque reserva 3 filas completas.
+        assert_eq!(pty_size(area, vec2(20.0, 15.0), 45.0, PAD_X), (17, 38));
+    }
+
+    #[test]
+    fn pty_size_has_floor() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(50.0, 10.0));
+        assert_eq!(pty_size(area, vec2(20.0, 15.0), 0.0, PAD_X), (2, 10));
+    }
+
+    #[test]
+    fn output_wrap_es_el_ancho_real_del_pty() {
+        let cell = 9.5;
+        let cols = ((835.0 - PAD_X * 2.0) / cell).floor().max(10.0) as u16;
+        assert_eq!(cols, 83);
+        assert_eq!(output_wrap(cols, cell), cols as f32 * cell);
+        // Nunca sobrepasa el panel menos PAD_X a cada lado.
+        assert!(output_wrap(cols, cell) <= 835.0 - PAD_X * 2.0);
+    }
+
+    #[test]
+    fn statusline_y_encabezado_neovim() {
+        assert_eq!(statusline_h(vec2(10.0, 16.0)), 24.0);
+        assert_eq!(statusline_h(vec2(10.0, 2.0)), 20.0);
+        let mut b = Block::new("ls".into(), "/tmp".into(), String::new());
+        assert!(block_info_text(&b, None).contains(':'));
+        b.finished = Some(b.started + chrono::Duration::milliseconds(1500));
+        assert_eq!(block_info_text(&b, None), format!("{}  (1.5s)", b.started.format("%H:%M:%S")));
+    }
+
+    #[test]
+    fn statusline_click_decision_idle_and_running() {
+        for kind in [PickerKind::Dir, PickerKind::Branch, PickerKind::Node] {
+            assert_eq!(statusline_click(kind, false, true), StatusClick::Picker);
+            assert!(statusline_can_click(kind, false, false, false));
+        }
+        assert_eq!(statusline_click(PickerKind::Dir, true, true), StatusClick::NewTab);
+        assert_eq!(statusline_click(PickerKind::Dir, true, false), StatusClick::CopyPath);
+        assert_eq!(statusline_click(PickerKind::Branch, true, true), StatusClick::CheckoutBackground);
+        // Con un programa en curso, Node también abre el selector y aplica el
+        // cambio en una pestaña nueva (en vez de quedar deshabilitado).
+        assert_eq!(statusline_click(PickerKind::Node, true, true), StatusClick::NewTab);
+
+        // Sólo overlay y ⌘F bloquean; ningún segmento queda deshabilitado.
+        assert!(!statusline_can_click(PickerKind::Node, true, true, false));
+        assert!(!statusline_can_click(PickerKind::Dir, false, true, false));
+        assert!(!statusline_can_click(PickerKind::Branch, false, false, true));
+        assert!(statusline_can_click(PickerKind::Dir, true, false, false));
+        assert!(statusline_can_click(PickerKind::Branch, true, false, false));
+        assert!(statusline_can_click(PickerKind::Node, true, false, false));
+    }
+
+    /// Frame real de egui: el orden de `show_pane` (input → statusline → ×) no
+    /// le roba el clic al segmento porque el × no solapa su rect.
+    #[test]
+    fn statusline_hit_test_con_orden_de_show_pane() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let status = Rect::from_min_max(pos2(0.0, 570.0), pos2(800.0, 594.0));
+        let center = status.center();
+
+        fn frame(ctx: &egui::Context, screen: Rect, pos: egui::Pos2, phase: u8, overlaps: bool) -> [bool; 3] {
+            let events = match phase {
+                0 => vec![Event::PointerMoved(pos)],
+                1 => vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+                _ => vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            };
+            let raw = egui::RawInput { screen_rect: Some(screen), events, time: Some(phase as f64 * 0.1), ..Default::default() };
+            let mut clicks = [false; 3];
+            let out = ctx.run_ui(raw, |ui| {
+                let r_input = ui.interact(Rect::from_min_max(pos2(0.0, 540.0), pos2(800.0, 568.0)), Id::new("input"), Sense::click());
+                let status_rect = Rect::from_min_max(pos2(0.0, 570.0), pos2(800.0, 594.0));
+                let r_status = ui.interact(status_rect, Id::new(("statusline", 7_u64, PickerKind::Dir)), Sense::click());
+                let close_rect = if overlaps { status_rect } else { widgets::close_rect(screen) };
+                let r_close = ui.interact(close_rect, Id::new("pane_close"), Sense::click());
+                clicks = [r_input.clicked(), r_status.clicked(), r_close.clicked()];
+            });
+            out.drop_without_applying_deltas();
+            clicks
+        }
+
+        let ctx = egui::Context::default();
+        frame(&ctx, screen, center, 0, false);
+        frame(&ctx, screen, center, 1, false);
+        assert_eq!(frame(&ctx, screen, center, 2, false), [false, true, false]);
+
+        // Demostración del mecanismo (hipótesis a): si un widget posterior
+        // solapara la statusline, el último interact se quedaría con el clic.
+        let ctx2 = egui::Context::default();
+        frame(&ctx2, screen, center, 0, true);
+        frame(&ctx2, screen, center, 1, true);
+        assert_eq!(frame(&ctx2, screen, center, 2, true), [false, false, true]);
+    }
+}

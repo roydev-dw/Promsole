@@ -1,0 +1,6 @@
+/target
+/dist
+/shots
+.DS_Store
+/MECHANICS.md
+/mechanics.json

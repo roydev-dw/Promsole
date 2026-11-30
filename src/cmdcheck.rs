@@ -1,0 +1,504 @@
+//! Resaltado de la línea de comandos: índice de ejecutables/builtins y
+//! tokenizador puro que decide el color de cada fragmento mientras se escribe.
+//!
+//! El índice se arma en segundo plano la primera vez que se dibuja el input y
+//! se renueva cada minuto, para que aparezcan los programas instalados
+//! mientras la app está abierta. Ninguna consulta hace E/S en el hilo de UI.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
+use std::process::{Command as ProcCommand, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Once, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+/// Caducidad del índice (s): cubre instalaciones nuevas sin recargar en cada tecla.
+const REFRESH: Duration = Duration::from_secs(60);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Tipo de fragmento de la línea de comandos.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    /// Comando que existe: verde de éxito y negrita.
+    Command,
+    /// Comando todavía no reconocido: se deja en color normal (no rojo).
+    CommandMissing,
+    /// `-x`, `--foo`.
+    Flag,
+    /// Texto entre comillas.
+    String,
+    /// `|`, `&&`, `||`, `;`, `>`, `<`…
+    Operator,
+    /// Argumentos, espacios y asignaciones.
+    Plain,
+}
+
+/// Builtins y palabras clave comunes de zsh/bash. Están disponibles aunque el
+/// PATH del proceso sea mínimo (app lanzada desde Finder).
+const BUILTINS: &[&str] = &[
+    "alias", "bg", "bind", "break", "builtin", "case", "cd", "command", "compdef", "continue",
+    "declare", "dirs", "disown", "do", "done", "echo", "elif", "else", "emulate", "env", "esac",
+    "eval", "exec", "exit", "export", "false", "fg", "fi", "for", "function", "functions",
+    "getopts", "hash", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "popd",
+    "printf", "pushd", "pwd", "read", "readonly", "rehash", "return", "select", "set", "setopt",
+    "shift", "source", "suspend", "test", "then", "time", "times", "trap", "true", "type",
+    "typeset", "ulimit", "umask", "unalias", "unset", "unsetopt", "until", "wait", "whence",
+    "while", "zstyle", "[", "[[", "]]",
+];
+
+/// Prefijos que se colorean como comando pero NO consumen el slot del comando
+/// real: `sudo npm`, `env FOO=1 npm`, `time npm`, …
+const PREFIXES: &[&str] = &["sudo", "env", "time", "nohup", "exec", "command"];
+
+struct CommandIndex {
+    names: HashSet<String>,
+    built_at: Instant,
+}
+
+impl CommandIndex {
+    fn builtins_only() -> Self {
+        Self {
+            names: BUILTINS.iter().map(|s| s.to_string()).collect(),
+            built_at: Instant::now(),
+        }
+    }
+
+    fn load() -> Self {
+        let mut idx = Self::builtins_only();
+        let mut dirs: Vec<String> = path_dirs(std::env::var("PATH").ok().as_deref());
+        if let Some(home) = dirs::home_dir() {
+            let h = home.to_string_lossy();
+            for extra in ["local/bin", "bun/bin", "Library/pnpm", "local/share/pnpm"] {
+                dirs.push(format!("{h}/{extra}"));
+            }
+            // nvm: todas las versiones instaladas + la que apunta `default`.
+            if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+                for e in rd.flatten() {
+                    dirs.push(e.path().join("bin").to_string_lossy().to_string());
+                }
+            }
+            if let Ok(v) = std::fs::read_to_string(home.join(".nvm/alias/default")) {
+                let v = v.trim();
+                if !v.is_empty() {
+                    dirs.push(home.join(".nvm/versions/node").join(v).join("bin").to_string_lossy().to_string());
+                }
+            }
+        }
+        dirs.push("/opt/homebrew/bin".into());
+        dirs.push("/usr/local/bin".into());
+        for var in ["PNPM_HOME", "NVM_BIN", "BUN_INSTALL_BIN"] {
+            if let Ok(v) = std::env::var(var) {
+                dirs.push(v);
+            }
+        }
+
+        // Un shell interactivo da el PATH real y alias/funciones del usuario.
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let zsh = shell.rsplit('/').next().is_some_and(|s| s.contains("zsh"));
+        let script = if zsh {
+            "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; print -l ${(k)functions} | sed 's/^/__TS_NAME__/'"
+        } else {
+            "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; declare -F | awk '{print \"__TS_NAME__\" $3}'"
+        };
+        if let Some(out) = probe_shell(&shell, script) {
+            for line in out.lines() {
+                if let Some(p) = line.strip_prefix("__TS_PATH__") {
+                    dirs.extend(path_dirs(Some(p)));
+                } else if let Some(n) = line.strip_prefix("__TS_NAME__") {
+                    let n = n.trim();
+                    if !n.is_empty() {
+                        idx.names.insert(n.to_string());
+                    }
+                }
+            }
+        }
+
+        for dir in dirs {
+            collect_executables(Path::new(&dir), &mut idx.names);
+        }
+        idx.built_at = Instant::now();
+        idx
+    }
+}
+
+fn path_dirs(path: Option<&str>) -> Vec<String> {
+    path.unwrap_or_default()
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Ejecuta `$SHELL -ilc <script>` con un tope de 3 s y devuelve stdout.
+/// Se usa en un hilo de fondo: un `.zshrc` lento no bloquea la interfaz.
+fn probe_shell(shell: &str, script: &str) -> Option<String> {
+    let child = ProcCommand::new(shell)
+        .arg("-ilc")
+        .arg(script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output().ok());
+    });
+    match rx.recv_timeout(PROBE_TIMEOUT) {
+        Ok(Some(out)) => Some(String::from_utf8_lossy(&out.stdout).to_string()),
+        _ => {
+            let _ = ProcCommand::new("kill").arg("-9").arg(pid.to_string()).status();
+            let _ = rx.recv_timeout(Duration::from_millis(200));
+            None
+        }
+    }
+}
+
+fn is_executable(md: &std::fs::Metadata) -> bool {
+    if !md.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        md.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn collect_executables(dir: &Path, names: &mut HashSet<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        // `metadata()` del DirEntry no sigue symlinks; los binarios suelen serlos.
+        let Ok(md) = std::fs::metadata(entry.path()) else { continue };
+        if is_executable(&md) {
+            names.insert(entry.file_name().to_string_lossy().to_string());
+        }
+    }
+}
+
+fn expand_tilde(word: &str) -> String {
+    if word == "~" || word.starts_with("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{}{}", home, &word[1..]);
+        }
+    }
+    word.to_string()
+}
+
+/// Comprueba un ejecutable por ruta (absoluta, relativa al panel o `~`).
+fn path_exists(word: &str, cwd: &Path) -> bool {
+    let expanded = expand_tilde(word);
+    let p = Path::new(&expanded);
+    let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    std::fs::metadata(full).map(|m| is_executable(&m)).unwrap_or(false)
+}
+
+static INDEX: OnceLock<RwLock<Option<CommandIndex>>> = OnceLock::new();
+static STARTED: Once = Once::new();
+static LOADING: AtomicBool = AtomicBool::new(false);
+
+fn index() -> &'static RwLock<Option<CommandIndex>> {
+    INDEX.get_or_init(|| RwLock::new(Some(CommandIndex::builtins_only())))
+}
+
+fn spawn_refresh() {
+    if LOADING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("cmdcheck-index".into())
+        .spawn(|| {
+            let idx = CommandIndex::load();
+            if let Ok(mut guard) = index().write() {
+                *guard = Some(idx);
+            }
+            LOADING.store(false, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        LOADING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn ensure_started() {
+    STARTED.call_once(spawn_refresh);
+}
+
+/// Llamar al enfocar el input: si pasó más de un minuto, reindexa en segundo plano.
+pub fn refresh_if_stale() {
+    let stale = index()
+        .read()
+        .map_or(true, |g| g.as_ref().map_or(true, |i| i.built_at.elapsed() >= REFRESH));
+    if stale {
+        spawn_refresh();
+    }
+}
+
+/// ¿Existe `word` como comando ejecutable, builtin, palabra clave, ruta o alias?
+pub fn exists(word: &str, cwd: &Path) -> bool {
+    ensure_started();
+    if word.is_empty() {
+        return false;
+    }
+    if word.contains('/') || word.starts_with('.') || word.starts_with('~') {
+        return path_exists(word, cwd);
+    }
+    index()
+        .read()
+        .map_or(false, |g| g.as_ref().map_or(false, |i| i.names.contains(word)))
+}
+
+// ---------------------------------------------------------------- tokenizer
+
+fn is_assignment(word: &str) -> bool {
+    let Some((lhs, _)) = word.split_once('=') else { return false };
+    let mut chars = lhs.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn operator_len(bytes: &[u8], at: usize) -> usize {
+    let rest = &bytes[at..];
+    for op in [b"&&".as_slice(), b"||".as_slice(), b">>".as_slice(), b"<<".as_slice(), b"|&".as_slice(), b">&".as_slice()] {
+        if rest.starts_with(op) {
+            return 2;
+        }
+    }
+    1
+}
+
+fn is_separator(op: &str) -> bool {
+    matches!(op, "|" | "||" | "&&" | "&" | "|&" | ";" | "\n")
+}
+
+fn word_byte(b: u8) -> bool {
+    !b.is_ascii_whitespace()
+        && !matches!(b, b'|' | b'&' | b';' | b'>' | b'<' | b'\\' | b'\'' | b'"' | b'`' | b'#' | b'(' | b')')
+}
+
+/// Tokenizador puro: `check` decide si una palabra es un comando existente.
+fn tokenize<F>(line: &str, cwd: &Path, check: F) -> Vec<(Range<usize>, Kind)>
+where
+    F: Fn(&str, &Path) -> bool,
+{
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut expect_cmd = true;
+    let mut after_prefix = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'\n' {
+                i += 1;
+            }
+            out.push((start..i, Kind::Plain));
+            expect_cmd = true;
+            after_prefix = false;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push((start..i, Kind::Plain));
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            out.push((i..bytes.len(), Kind::Plain));
+            break;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            let start = i;
+            i += 2;
+            out.push((start..i, Kind::Plain));
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            let start = i;
+            let quote = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() && quote != b'\'' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((start..i, Kind::String));
+            continue;
+        }
+        if matches!(b, b'|' | b'&' | b';' | b'>' | b'<') {
+            let start = i;
+            i += operator_len(bytes, i);
+            let op = &line[start..i];
+            out.push((start..i, Kind::Operator));
+            if is_separator(op) {
+                expect_cmd = true;
+                after_prefix = false;
+            }
+            continue;
+        }
+
+        let start = i;
+        while i < bytes.len() && word_byte(bytes[i]) {
+            i += 1;
+        }
+        let word = &line[start..i];
+        let kind = if expect_cmd {
+            if is_assignment(word) {
+                Kind::Plain
+            } else if word.starts_with('-') {
+                if !after_prefix {
+                    expect_cmd = false;
+                }
+                Kind::Flag
+            } else if check(word, cwd) {
+                if PREFIXES.contains(&word) {
+                    after_prefix = true;
+                } else {
+                    expect_cmd = false;
+                    after_prefix = false;
+                }
+                Kind::Command
+            } else {
+                expect_cmd = false;
+                after_prefix = false;
+                Kind::CommandMissing
+            }
+        } else if word.starts_with('-') && word.len() > 1 {
+            Kind::Flag
+        } else {
+            Kind::Plain
+        };
+        out.push((start..i, kind));
+    }
+    out
+}
+
+/// Resaltado con el directorio del panel (resuelve `./script`, `~/bin/x`).
+pub fn highlight_in(line: &str, cwd: &Path) -> Vec<(Range<usize>, Kind)> {
+    refresh_if_stale();
+    tokenize(line, cwd, exists)
+}
+
+/// Resaltado con el directorio actual del proceso.
+pub fn highlight(line: &str) -> Vec<(Range<usize>, Kind)> {
+    highlight_in(line, Path::new("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Árbol de comandos controlado para probar la lógica sin depender del PATH.
+    fn kinds(line: &str) -> Vec<(&str, Kind)> {
+        tokenize(line, Path::new("/tmp"), |w, _| {
+            matches!(w, "pnpm" | "npm" | "npx" | "claude" | "grep" | "sudo" | "env" | "cd" | "ls")
+                || w == "./script.sh"
+        })
+        .into_iter()
+        .map(|(r, k)| (&line[r], k))
+        .collect()
+    }
+
+    fn command_at<'a>(all: &'a [(&'a str, Kind)], text: &str) -> bool {
+        all.iter().any(|(s, k)| *s == text && *k == Kind::Command)
+    }
+
+    #[test]
+    fn comando_simple_y_flags() {
+        let v = kinds("pnpm install --frozen");
+        assert!(command_at(&v, "pnpm"));
+        assert_eq!(v.iter().find(|(s, _)| *s == "install").map(|(_, k)| *k), Some(Kind::Plain));
+        assert_eq!(v.iter().find(|(s, _)| *s == "--frozen").map(|(_, k)| *k), Some(Kind::Flag));
+    }
+
+    #[test]
+    fn varios_comandos_y_operadores() {
+        let v = kinds("FOO=1 npm run dev | grep x && claude");
+        for name in ["npm", "grep", "claude"] {
+            assert!(command_at(&v, name), "{name} debería ser Command en {v:?}");
+        }
+        assert_eq!(v.iter().find(|(s, _)| *s == "FOO=1").map(|(_, k)| *k), Some(Kind::Plain));
+        assert_eq!(v.iter().filter(|(_, k)| *k == Kind::Operator).count(), 2);
+    }
+
+    #[test]
+    fn inexistente_es_command_missing() {
+        let v = kinds("xyzqq archivo");
+        assert_eq!(v.first().map(|(_, k)| *k), Some(Kind::CommandMissing));
+        assert_eq!(v.get(1).map(|(_, k)| *k), Some(Kind::Plain));
+    }
+
+    #[test]
+    fn cadenas_y_operadores() {
+        let v = kinds("echo \"a b\" > salida && foo; grep 'x y'");
+        assert_eq!(v.iter().find(|(s, _)| *s == "\"a b\"").map(|(_, k)| *k), Some(Kind::String));
+        assert_eq!(v.iter().find(|(s, _)| *s == "'x y'").map(|(_, k)| *k), Some(Kind::String));
+        for op in [">", "&&", ";"] {
+            assert_eq!(v.iter().find(|(s, _)| *s == op).map(|(_, k)| *k), Some(Kind::Operator));
+        }
+    }
+
+    #[test]
+    fn prefijos_no_consumen_comando() {
+        let v = kinds("sudo npm run x && env FOO=1 pnpm -r test");
+        assert!(command_at(&v, "sudo"));
+        assert!(command_at(&v, "env"));
+        assert!(command_at(&v, "npm"));
+        assert!(command_at(&v, "pnpm"));
+    }
+
+    #[test]
+    fn builtin_y_ruta() {
+        let v = kinds("cd .. && ./script.sh");
+        assert!(command_at(&v, "cd"));
+        assert!(command_at(&v, "./script.sh"));
+    }
+
+    #[test]
+    fn rangos_cubren_el_texto() {
+        let line = "pnpm install --frozen && xyzqq \"hola\" | grep x";
+        let v = tokenize(line, Path::new("."), |w, _| matches!(w, "pnpm" | "grep"));
+        let mut last = 0;
+        for (r, _) in &v {
+            assert_eq!(r.start, last, "hueco o solape en {line:?}");
+            last = r.end;
+        }
+        assert_eq!(last, line.len());
+    }
+
+    #[test]
+    fn highlight_publico_con_builtins() {
+        let v = highlight("echo hola && noexiste123zzz");
+        assert!(v.iter().any(|(r, k)| *k == Kind::Command && &"echo hola && noexiste123zzz"[r.clone()] == "echo"));
+        assert!(v.iter().any(|(r, k)| *k == Kind::CommandMissing && &"echo hola && noexiste123zzz"[r.clone()] == "noexiste123zzz"));
+    }
+
+    #[test]
+    fn asignaciones_y_escapes() {
+        let v = kinds("A=1 B=2 npm run x");
+        assert!(command_at(&v, "npm"));
+        for name in ["A=1", "B=2", "run", "x"] {
+            assert_eq!(v.iter().find(|(s, _)| *s == name).map(|(_, k)| *k), Some(Kind::Plain));
+        }
+        assert!(!v.iter().any(|(_, k)| *k == Kind::CommandMissing));
+    }
+}
