@@ -99,8 +99,18 @@ pub fn hexagon(p: &egui::Painter, r: Rect, color: Color32) {
     for i in 0..6 {
         line(p, pts[i], pts[(i + 1) % 6], s);
     }
-    line(p, pos2(c.x - rad * 0.40, c.y), pos2(c.x + rad * 0.40, c.y), s);
-    line(p, pos2(c.x + rad * 0.40, c.y), pos2(c.x + rad * 0.12, c.y - rad * 0.32), s);
+    line(
+        p,
+        pos2(c.x - rad * 0.40, c.y),
+        pos2(c.x + rad * 0.40, c.y),
+        s,
+    );
+    line(
+        p,
+        pos2(c.x + rad * 0.40, c.y),
+        pos2(c.x + rad * 0.12, c.y - rad * 0.32),
+        s,
+    );
 }
 
 /// Lupa, con el mango hacia abajo a la derecha.
@@ -158,26 +168,4 @@ pub fn layers(p: &egui::Painter, r: Rect, color: Color32) {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48);
     p.rect_filled(front, 2.0, fill);
     p.rect_stroke(front, 2.0, s, egui::StrokeKind::Inside);
-}
-
-/// Llave inglesa: cabeza abierta y mango.
-pub fn wrench(p: &egui::Painter, r: Rect, color: Color32) {
-    // Dibujado directamente en la caja que se pasa (16 px en la barra superior)
-    // para que tenga el mismo peso óptico que el icono de pestañas.
-    let c = r.center();
-    let s = Stroke::new(STROKE, color);
-    let head = pos2(c.x + 3.2, c.y - 3.4);
-    let rad = 4.8_f32;
-    // Arco abierto por la derecha: de 40° a 320°.
-    let steps = 14;
-    let point = |deg: f32| {
-        let a = deg.to_radians();
-        pos2(head.x + rad * a.cos(), head.y + rad * a.sin())
-    };
-    for i in 0..steps {
-        let a0 = 40.0 + i as f32 * 280.0 / steps as f32;
-        let a1 = 40.0 + (i + 1) as f32 * 280.0 / steps as f32;
-        line(p, point(a0), point(a1), s);
-    }
-    line(p, pos2(head.x - 3.0, head.y + 3.0), pos2(c.x - 7.0, c.y + 7.6), s);
 }

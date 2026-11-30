@@ -95,7 +95,10 @@ impl Block {
 }
 
 fn ms_to_local(ms: i64) -> DateTime<Local> {
-    Local.timestamp_millis_opt(ms).single().unwrap_or_else(Local::now)
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Local::now)
 }
 
 // ---------------------------------------------------------------- panes
@@ -114,6 +117,9 @@ pub struct Pane {
     /// Commands typed before the shell was ready.
     pub queued: VecDeque<String>,
     pub ready: bool,
+    /// El intérprete llegó a mostrar un prompt: distingue "salió" de
+    /// "murió al arrancar" (en ese caso el panel se mantiene visible).
+    pub shell_started: bool,
     pub selected_block: Option<usize>,
     pub restored_at: Option<DateTime<Local>>,
     pub scroll_to_bottom: bool,
@@ -147,6 +153,7 @@ impl Pane {
             input: String::new(),
             queued: VecDeque::new(),
             ready: false,
+            shell_started: false,
             selected_block: None,
             restored_at: None,
             scroll_to_bottom: true,
@@ -165,7 +172,10 @@ impl Pane {
     }
 
     pub fn in_alt_screen(&self) -> bool {
-        self.shell.as_ref().map(|s| s.stream.in_alt).unwrap_or(false)
+        self.shell
+            .as_ref()
+            .map(|s| s.stream.in_alt)
+            .unwrap_or(false)
     }
 
     pub fn is_running(&self) -> bool {
@@ -188,7 +198,12 @@ impl Pane {
         if self.git_pending {
             return;
         }
-        if !force && self.last_git_check.map(|t| t.elapsed() < Duration::from_secs(5)).unwrap_or(false) {
+        if !force
+            && self
+                .last_git_check
+                .map(|t| t.elapsed() < Duration::from_secs(5))
+                .unwrap_or(false)
+        {
             return;
         }
         self.last_git_check = Some(Instant::now());
@@ -206,7 +221,9 @@ impl Pane {
 
     /// Recoge el resultado del hilo git, si ya llegó. Devuelve true si cambió.
     pub fn take_git_status(&mut self) -> bool {
-        let Some(rx) = self.git_rx.as_ref() else { return false };
+        let Some(rx) = self.git_rx.as_ref() else {
+            return false;
+        };
         match rx.try_recv() {
             Ok(status) => {
                 let changed = self.git_status != status;
@@ -230,7 +247,10 @@ impl Pane {
         let changed = self.take_git_status();
         if !self.git_pending {
             let force = self.git_needs_refresh;
-            let due = self.last_git_check.map(|t| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true);
+            let due = self
+                .last_git_check
+                .map(|t| t.elapsed() >= Duration::from_secs(5))
+                .unwrap_or(true);
             if force || due {
                 self.git_needs_refresh = false;
                 self.request_git_status(ctx, force);
@@ -249,8 +269,14 @@ impl Pane {
             self.queued.push_back(command.to_string());
             return;
         }
-        let block = Block::new(command.to_string(), self.cwd_string(), self.git_branch.clone());
-        let Some(shell) = self.shell.as_mut() else { return };
+        let block = Block::new(
+            command.to_string(),
+            self.cwd_string(),
+            self.git_branch.clone(),
+        );
+        let Some(shell) = self.shell.as_mut() else {
+            return;
+        };
         self.running = Some(block);
         self.selected_block = None;
         self.scroll_to_bottom = true;
@@ -263,7 +289,9 @@ impl Pane {
     /// Handle everything the shell sent since the last frame. Returns true when
     /// something changed that should be saved.
     pub fn pump(&mut self) -> bool {
-        let Some(shell) = self.shell.as_mut() else { return false };
+        let Some(shell) = self.shell.as_mut() else {
+            return false;
+        };
         if !shell.poll() {
             return false;
         }
@@ -277,12 +305,14 @@ impl Pane {
                     if !self.ready {
                         self.ready = true;
                     }
+                    self.shell_started = true;
                 }
                 CommandStart => {
                     if self.running.is_none() {
                         // Output the user didn't start from the input (rare).
                         let cwd = self.cwd.to_string_lossy().to_string();
-                        self.running = Some(Block::new(String::new(), cwd, self.git_branch.clone()));
+                        self.running =
+                            Some(Block::new(String::new(), cwd, self.git_branch.clone()));
                     }
                 }
                 CommandEnd(code) => {
@@ -312,7 +342,13 @@ impl Pane {
                         changed = true;
                     }
                 }
-                GitBranch(b) => self.git_branch = if b == "HEAD" { "desvinculado".into() } else { b },
+                GitBranch(b) => {
+                    self.git_branch = if b == "HEAD" {
+                        "desvinculado".into()
+                    } else {
+                        b
+                    }
+                }
                 NodeVersion(v) => self.node_version = v,
                 AltScreen(on) => {
                     if on {
@@ -370,7 +406,12 @@ impl Pane {
             }
             blocks.push(b.to_saved());
         }
-        SavedPane { cwd: self.cwd_string(), blocks, input: self.input.clone(), running: running_cmd }
+        SavedPane {
+            cwd: self.cwd_string(),
+            blocks,
+            input: self.input.clone(),
+            running: running_cmd,
+        }
     }
 
     pub fn from_saved(id: PaneId, s: &SavedPane) -> Self {
@@ -379,22 +420,25 @@ impl Pane {
         // pantalla alternativa y no tienen salida normal, y cuyo comando sea un
         // programa interactivo conocido (claude, vim, htop, etc.).
         fn first_token(cmd: &str) -> &str {
-            cmd.split_whitespace().next().unwrap_or("")
+            cmd.split_whitespace()
+                .next()
+                .unwrap_or("")
                 .split('/')
                 .next_back()
                 .unwrap_or("")
         }
         const INTERACTIVE: &[&str] = &[
-            "claude", "vim", "nvim", "vi", "htop", "top", "less", "man",
-            "hermes", "lazygit", "btop", "nano",
+            "claude", "vim", "nvim", "vi", "htop", "top", "less", "man", "hermes", "lazygit",
+            "btop", "nano",
         ];
         p.blocks = s
             .blocks
             .iter()
             .filter(|b| {
-                let normal_empty = b.output.iter().all(|line| {
-                    line.iter().all(|run| run.t.trim().is_empty())
-                });
+                let normal_empty = b
+                    .output
+                    .iter()
+                    .all(|line| line.iter().all(|run| run.t.trim().is_empty()));
                 if b.used_alt && normal_empty {
                     let cmd = first_token(&b.command);
                     if INTERACTIVE.contains(&cmd) {
@@ -435,7 +479,9 @@ pub fn resume_command(saved_cmd: &str, resume_claude: bool) -> Option<String> {
         let has_continue = saved_cmd
             .split_whitespace()
             .any(|w| matches!(w, "-c" | "--continue" | "-r" | "--resume"));
-        let has_print = saved_cmd.split_whitespace().any(|w| matches!(w, "-p" | "--print"));
+        let has_print = saved_cmd
+            .split_whitespace()
+            .any(|w| matches!(w, "-p" | "--print"));
         let has_subcommand = saved_cmd
             .split_whitespace()
             .skip(1)
@@ -458,7 +504,12 @@ pub fn resume_command(saved_cmd: &str, resume_claude: bool) -> Option<String> {
 #[derive(Clone, Debug)]
 pub enum Node {
     Leaf(PaneId),
-    Split { horizontal: bool, ratio: f32, a: Box<Node>, b: Box<Node> },
+    Split {
+        horizontal: bool,
+        ratio: f32,
+        a: Box<Node>,
+        b: Box<Node>,
+    },
 }
 
 impl Node {
@@ -473,7 +524,13 @@ impl Node {
     }
 
     /// Replace leaf `target` with a split holding it and `new`.
-    pub fn split(&mut self, target: PaneId, new: PaneId, horizontal: bool, new_first: bool) -> bool {
+    pub fn split(
+        &mut self,
+        target: PaneId,
+        new: PaneId,
+        horizontal: bool,
+        new_first: bool,
+    ) -> bool {
         match self {
             Node::Leaf(id) if *id == target => {
                 let (a, b) = if new_first {
@@ -481,12 +538,18 @@ impl Node {
                 } else {
                     (Node::Leaf(target), Node::Leaf(new))
                 };
-                *self = Node::Split { horizontal, ratio: 0.5, a: Box::new(a), b: Box::new(b) };
+                *self = Node::Split {
+                    horizontal,
+                    ratio: 0.5,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                };
                 true
             }
             Node::Leaf(_) => false,
             Node::Split { a, b, .. } => {
-                a.split(target, new, horizontal, new_first) || b.split(target, new, horizontal, new_first)
+                a.split(target, new, horizontal, new_first)
+                    || b.split(target, new, horizontal, new_first)
             }
         }
     }
@@ -601,7 +664,9 @@ impl History {
         let Some(home) = dirs::home_dir() else { return };
         let mut imported: Vec<HistEntry> = Vec::new();
         for (file, zsh) in [(".zsh_history", true), (".bash_history", false)] {
-            let Ok(bytes) = std::fs::read(home.join(file)) else { continue };
+            let Ok(bytes) = std::fs::read(home.join(file)) else {
+                continue;
+            };
             let text = String::from_utf8_lossy(&bytes);
             let mut pending = String::new();
             for line in text.lines() {
@@ -618,7 +683,13 @@ impl History {
                 let (ts, cmd) = if zsh && l.starts_with(": ") {
                     match l.split_once(';') {
                         Some((meta, cmd)) => {
-                            let ts = meta[2..].split(':').next().unwrap_or("0").trim().parse::<i64>().unwrap_or(0);
+                            let ts = meta[2..]
+                                .split(':')
+                                .next()
+                                .unwrap_or("0")
+                                .trim()
+                                .parse::<i64>()
+                                .unwrap_or(0);
                             (ts * 1000, cmd.to_string())
                         }
                         None => (0, l.clone()),
@@ -629,7 +700,13 @@ impl History {
                 if cmd.trim().is_empty() || cmd.starts_with('#') {
                     continue;
                 }
-                imported.push(HistEntry { command: cmd, exit_code: None, cwd: String::new(), git_branch: String::new(), ts });
+                imported.push(HistEntry {
+                    command: cmd,
+                    exit_code: None,
+                    cwd: String::new(),
+                    git_branch: String::new(),
+                    ts,
+                });
             }
         }
         let start = imported.len().saturating_sub(MAX_HISTORY);
@@ -641,6 +718,20 @@ impl History {
             self.push(e);
         }
     }
+}
+
+// ------------------------------------------------------------ salida del intérprete
+
+/// Decisión pura para cerrar un panel cuando su intérprete termina.
+/// Sólo vale la transición vivo → muerto de un shell que llegó a arrancar;
+/// un fallo de arranque deja el panel visible con el error correspondiente.
+pub fn should_close_on_shell_exit(
+    was_alive: bool,
+    is_alive: bool,
+    started_ok: bool,
+    close_on_exit: bool,
+) -> bool {
+    close_on_exit && started_ok && was_alive && !is_alive
 }
 
 // ---------------------------------------------------------------- settings
@@ -674,6 +765,9 @@ pub struct Settings {
     /// como Claude Code, para separar la pregunta de la respuesta.
     #[serde(alias = "code_blocks", default = "default_separate_prompts")]
     pub separate_prompts: bool,
+    /// Cerrar el panel (o la pestaña/ventana) cuando termina el intérprete.
+    #[serde(default = "default_close_on_exit")]
+    pub close_on_exit: bool,
 }
 
 /// Default font size.
@@ -689,6 +783,9 @@ fn default_min_contrast() -> f32 {
     MIN_CONTRAST_DEFAULT
 }
 fn default_separate_prompts() -> bool {
+    true
+}
+fn default_close_on_exit() -> bool {
     true
 }
 /// Interlineado de la terminal: valor por defecto, límites y paso del control.
@@ -720,6 +817,7 @@ impl Default for Settings {
             adapt_colors: true,
             min_contrast: MIN_CONTRAST_DEFAULT,
             separate_prompts: true,
+            close_on_exit: true,
         }
     }
 }
@@ -756,7 +854,12 @@ pub struct SavedPane {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum SavedNode {
     Leaf(SavedPane),
-    Split { horizontal: bool, ratio: f32, a: Box<SavedNode>, b: Box<SavedNode> },
+    Split {
+        horizontal: bool,
+        ratio: f32,
+        a: Box<SavedNode>,
+        b: Box<SavedNode>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -803,10 +906,18 @@ pub struct SavedSession {
     pub workspaces: Vec<SavedWorkspace>,
 }
 
-pub fn save_node(node: &Node, panes: &std::collections::HashMap<PaneId, Pane>) -> Option<SavedNode> {
+pub fn save_node(
+    node: &Node,
+    panes: &std::collections::HashMap<PaneId, Pane>,
+) -> Option<SavedNode> {
     match node {
         Node::Leaf(id) => panes.get(id).map(|p| SavedNode::Leaf(p.to_saved())),
-        Node::Split { horizontal, ratio, a, b } => Some(SavedNode::Split {
+        Node::Split {
+            horizontal,
+            ratio,
+            a,
+            b,
+        } => Some(SavedNode::Split {
             horizontal: *horizontal,
             ratio: *ratio,
             a: Box::new(save_node(a, panes)?),
@@ -839,7 +950,10 @@ pub fn settings_path() -> PathBuf {
 }
 
 pub fn load_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 /// Write atomically (temp file + rename) so a crash never leaves half a file.
@@ -847,7 +961,9 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let Ok(bytes) = serde_json::to_vec(value) else { return };
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return;
+    };
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
@@ -859,7 +975,38 @@ mod tests {
     use super::*;
 
     fn entry(c: &str) -> HistEntry {
-        HistEntry { command: c.into(), exit_code: None, cwd: String::new(), git_branch: String::new(), ts: 0 }
+        HistEntry {
+            command: c.into(),
+            exit_code: None,
+            cwd: String::new(),
+            git_branch: String::new(),
+            ts: 0,
+        }
+    }
+
+    #[test]
+    fn cerrar_al_salir_solo_en_la_transicion_y_si_arranco() {
+        use crate::model::should_close_on_shell_exit as close;
+        // Transición real: el shell estaba vivo y acaba de morir.
+        assert!(close(true, false, true, true));
+        // Ya estaba muerto: no volver a cerrar.
+        assert!(!close(false, false, true, true));
+        // Sigue vivo.
+        assert!(!close(true, true, true, true));
+        // Falló al arrancar: se mantiene el panel con el error.
+        assert!(!close(true, false, false, true));
+        // Opción desactivada: se mantiene el panel con el aviso de reinicio.
+        assert!(!close(true, false, true, false));
+    }
+
+    #[test]
+    fn ajuste_cerrar_al_salir_viene_activo_por_defecto() {
+        assert!(Settings::default().close_on_exit);
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(
+            s.close_on_exit,
+            "un settings.json antiguo debe cerrar el panel"
+        );
     }
 
     #[test]
@@ -887,7 +1034,11 @@ mod tests {
     fn saved_pane_keeps_last_100_blocks() {
         let mut p = Pane::new(1, PathBuf::from("/tmp"));
         for i in 0..130 {
-            p.blocks.push(Block::new(format!("echo {i}"), "/tmp".into(), String::new()));
+            p.blocks.push(Block::new(
+                format!("echo {i}"),
+                "/tmp".into(),
+                String::new(),
+            ));
         }
         let s = p.to_saved();
         assert_eq!(s.blocks.len(), MAX_RESTORED_BLOCKS);
@@ -925,7 +1076,11 @@ mod tests {
         assert_eq!(Settings::default().line_height, 1.25);
         assert_eq!((0.5f32).clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX), 1.0);
         assert_eq!((2.0f32).clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX), 1.8);
-        assert!(((1.25f32 + LINE_HEIGHT_STEP * 2.0).clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX) - 1.35).abs() < 1e-6);
+        assert!(
+            ((1.25f32 + LINE_HEIGHT_STEP * 2.0).clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX) - 1.35)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]
@@ -950,7 +1105,11 @@ mod tests {
         // (el bloque ya está en blocks, pero la lógica de filtrado está en CommandEnd)
         // Test directo: to_saved no debe persistir bloques used_alt + vacíos
         let saved = p.to_saved();
-        assert_eq!(saved.blocks.len(), 0, "bloque used_alt + vacío no debe persistirse");
+        assert_eq!(
+            saved.blocks.len(),
+            0,
+            "bloque used_alt + vacío no debe persistirse"
+        );
     }
 
     #[test]
@@ -966,7 +1125,11 @@ mod tests {
         b.output.print('i');
         p.blocks.push(b);
         let saved = p.to_saved();
-        assert_eq!(saved.blocks.len(), 1, "bloque used_alt + salida normal debe persistirse");
+        assert_eq!(
+            saved.blocks.len(),
+            1,
+            "bloque used_alt + salida normal debe persistirse"
+        );
         assert!(saved.blocks[0].used_alt);
     }
 
@@ -1027,7 +1190,10 @@ mod tests {
         // Comando normal con used_alt pero SIN salida vacía -> se queda
         let b4 = SavedBlock {
             command: "claude".into(),
-            output: vec![vec![crate::term::Run { t: "salida normal".into(), s: Default::default() }]],
+            output: vec![vec![crate::term::Run {
+                t: "salida normal".into(),
+                s: Default::default(),
+            }]],
             exit_code: Some(0),
             cwd: "/tmp".into(),
             git_branch: String::new(),
@@ -1084,21 +1250,36 @@ mod tests {
 
     #[test]
     fn resume_command_claude_plain_adds_continue() {
-        assert_eq!(resume_command("claude", true), Some("claude --continue".into()));
-        assert_eq!(resume_command("/opt/homebrew/bin/claude", true), Some("/opt/homebrew/bin/claude --continue".into()));
+        assert_eq!(
+            resume_command("claude", true),
+            Some("claude --continue".into())
+        );
+        assert_eq!(
+            resume_command("/opt/homebrew/bin/claude", true),
+            Some("/opt/homebrew/bin/claude --continue".into())
+        );
     }
 
     #[test]
     fn resume_command_claude_with_model_adds_continue() {
-        assert_eq!(resume_command("claude --model opus", true), Some("claude --model opus --continue".into()));
+        assert_eq!(
+            resume_command("claude --model opus", true),
+            Some("claude --model opus --continue".into())
+        );
     }
 
     #[test]
     fn resume_command_claude_with_c_flag_kept_as_is() {
         assert_eq!(resume_command("claude -c", true), Some("claude -c".into()));
-        assert_eq!(resume_command("claude --continue", true), Some("claude --continue".into()));
+        assert_eq!(
+            resume_command("claude --continue", true),
+            Some("claude --continue".into())
+        );
         assert_eq!(resume_command("claude -r", true), Some("claude -r".into()));
-        assert_eq!(resume_command("claude --resume", true), Some("claude --resume".into()));
+        assert_eq!(
+            resume_command("claude --resume", true),
+            Some("claude --resume".into())
+        );
     }
 
     #[test]

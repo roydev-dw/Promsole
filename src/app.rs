@@ -83,30 +83,70 @@ pub const ACTIONS: &[ActionInfo] = &[
     a(Action::PrevTab, "Activar pestaña anterior", "⌘⇧["),
     a(Action::MoveTabLeft, "Mover pestaña a la izquierda", "⌃⇧←"),
     a(Action::MoveTabRight, "Mover pestaña a la derecha", "⌃⇧→"),
-    a(Action::GroupWithNext, "Agrupar con la pestaña siguiente en un workspace", ""),
+    a(
+        Action::GroupWithNext,
+        "Agrupar con la pestaña siguiente en un workspace",
+        "",
+    ),
     a(Action::RenameTab, "Renombrar la pestaña actual", ""),
-    a(Action::CycleTabColor, "Ciclar color de la pestaña actual", ""),
+    a(
+        Action::CycleTabColor,
+        "Ciclar color de la pestaña actual",
+        "",
+    ),
     a(Action::ClearBlocks, "Limpiar bloques", "⌘K"),
     a(Action::Find, "Buscar", "⌘F"),
-    a(Action::HistorySearch, "Buscar en historial de comandos", "⌃R"),
+    a(
+        Action::HistorySearch,
+        "Buscar en historial de comandos",
+        "⌃R",
+    ),
     a(Action::OpenSettings, "Abrir configuración", "⌘,"),
     a(Action::ThemeChooser, "Abrir selector de temas", ""),
     a(Action::IncreaseFont, "Aumentar tamaño de fuente", "⌘="),
     a(Action::DecreaseFont, "Disminuir tamaño de fuente", "⌘-"),
-    a(Action::ResetFont, "Restablecer tamaño de fuente por defecto", "⌘0"),
+    a(
+        Action::ResetFont,
+        "Restablecer tamaño de fuente por defecto",
+        "⌘0",
+    ),
     a(Action::SelectPrevBlock, "Seleccionar bloque anterior", "⌘↑"),
-    a(Action::SelectNextBlock, "Seleccionar siguiente bloque", "⌘↓"),
-    a(Action::CopyCommand, "Copiar comando del bloque seleccionado", "⌘⇧C"),
-    a(Action::CopyOutput, "Copiar salida del bloque seleccionado", "⌘⌥⇧C"),
-    a(Action::ReinputCommand, "Reingresar comando seleccionado", "⌘I"),
+    a(
+        Action::SelectNextBlock,
+        "Seleccionar siguiente bloque",
+        "⌘↓",
+    ),
+    a(
+        Action::CopyCommand,
+        "Copiar comando del bloque seleccionado",
+        "⌘⇧C",
+    ),
+    a(
+        Action::CopyOutput,
+        "Copiar salida del bloque seleccionado",
+        "⌘⌥⇧C",
+    ),
+    a(
+        Action::ReinputCommand,
+        "Reingresar comando seleccionado",
+        "⌘I",
+    ),
     a(Action::ScrollTop, "Desplazar al inicio", "⌘⇧↑"),
     a(Action::ScrollBottom, "Desplazar al final", "⌘⇧↓"),
     a(Action::FocusPaneLeft, "Cambiar a panel izquierdo", "⌘⌥←"),
     a(Action::FocusPaneRight, "Cambiar a panel derecho", "⌘⌥→"),
     a(Action::FocusPaneUp, "Cambiar a panel superior", "⌘⌥↑"),
     a(Action::FocusPaneDown, "Cambiar a panel inferior", "⌘⌥↓"),
-    a(Action::ToggleRestore, "Alternar: Restaurar ventanas, pestañas y paneles al inicio", ""),
-    a(Action::ToggleSidebar, "Mostrar/ocultar barra lateral de pestañas", "⌘⇧B"),
+    a(
+        Action::ToggleRestore,
+        "Alternar: Restaurar ventanas, pestañas y paneles al inicio",
+        "",
+    ),
+    a(
+        Action::ToggleSidebar,
+        "Mostrar/ocultar barra lateral de pestañas",
+        "⌘⇧B",
+    ),
     a(Action::ClearHistory, "Limpiar historial de comandos", ""),
     a(Action::RestartSession, "Reiniciar sesión", ""),
     a(Action::Keybindings, "Abrir atajos de teclado", "⌘/"),
@@ -114,27 +154,67 @@ pub const ACTIONS: &[ActionInfo] = &[
 ];
 
 pub fn action_name(act: Action) -> &'static str {
-    ACTIONS.iter().find(|x| x.action == act).map(|x| x.name).unwrap_or("")
+    ACTIONS
+        .iter()
+        .find(|x| x.action == act)
+        .map(|x| x.name)
+        .unwrap_or("")
 }
 
 #[derive(PartialEq, Clone)]
 pub enum Overlay {
     None,
-    Palette { query: String, selected: usize },
-    History { query: String, selected: usize },
-    Completions { items: Vec<String>, selected: usize, replace_from: usize },
-    Settings { page: SettingsPage },
-    Themes { selected: usize, query: String, original: String },
-    RenameTab { index: usize, text: String },
+    Palette {
+        query: String,
+        selected: usize,
+    },
+    History {
+        query: String,
+        selected: usize,
+    },
+    Completions {
+        items: Vec<String>,
+        selected: usize,
+        replace_from: usize,
+    },
+    Settings {
+        page: SettingsPage,
+    },
+    Themes {
+        selected: usize,
+        query: String,
+        original: String,
+    },
+    RenameTab {
+        index: usize,
+        text: String,
+    },
     /// Renombrar un workspace desde la tarjeta de la barra lateral.
-    RenameWorkspace { index: usize, text: String },
+    RenameWorkspace {
+        index: usize,
+        text: String,
+    },
     /// Selector de versiones de Node anclado al chip. `active` se congela al
     /// abrir para que el ✓ no baile si cambia `node_version` después.
-    NodePicker { items: Vec<String>, selected: usize, anchor: egui::Rect, active: String },
+    NodePicker {
+        items: Vec<String>,
+        selected: usize,
+        anchor: egui::Rect,
+        active: String,
+    },
     /// Selector de carpetas/archivos anclado al chip.
-    DirPicker { query: String, selected: usize, anchor: egui::Rect },
+    DirPicker {
+        query: String,
+        selected: usize,
+        anchor: egui::Rect,
+    },
     /// Selector de ramas git anclado al chip. `current` se congela al abrir.
-    BranchPicker { query: String, selected: usize, anchor: egui::Rect, current: String },
+    BranchPicker {
+        query: String,
+        selected: usize,
+        anchor: egui::Rect,
+        current: String,
+    },
 }
 
 /// Los tres chips que abren un selector emergente. También sirve como clave
@@ -361,7 +441,10 @@ impl App {
     }
 
     pub fn overlay_allows_input_focus(&self) -> bool {
-        matches!(self.overlay, Overlay::None | Overlay::History { .. } | Overlay::Completions { .. })
+        matches!(
+            self.overlay,
+            Overlay::None | Overlay::History { .. } | Overlay::Completions { .. }
+        )
     }
 
     /// Abre uno de los selectores de contexto anclado en su chip.
@@ -376,24 +459,59 @@ impl App {
             .get(&kind)
             .copied()
             .or_else(|| self.input_anchor)
-            .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(20.0, 200.0), egui::vec2(200.0, 20.0)));
-        let cwd = self.focused_pane().map(|p| p.cwd.clone()).unwrap_or_default();
+            .unwrap_or_else(|| {
+                egui::Rect::from_min_size(egui::pos2(20.0, 200.0), egui::vec2(200.0, 20.0))
+            });
+        let cwd = self
+            .focused_pane()
+            .map(|p| p.cwd.clone())
+            .unwrap_or_default();
         self.overlay = match kind {
             PickerKind::Node => {
                 let items = crate::context::nvm_versions();
-                let active = self.focused_pane().map(|p| p.node_version.clone()).unwrap_or_default();
-                let selected = items.iter().position(|v| crate::context::version_eq(v, &active)).unwrap_or(0);
-                Overlay::NodePicker { items, selected, anchor, active }
+                let active = self
+                    .focused_pane()
+                    .map(|p| p.node_version.clone())
+                    .unwrap_or_default();
+                let selected = items
+                    .iter()
+                    .position(|v| crate::context::version_eq(v, &active))
+                    .unwrap_or(0);
+                Overlay::NodePicker {
+                    items,
+                    selected,
+                    anchor,
+                    active,
+                }
             }
             PickerKind::Dir => {
-                let selected = if crate::context::list_dir_entries(&cwd, "").is_empty() { 0 } else { 1 };
-                Overlay::DirPicker { query: String::new(), selected, anchor }
+                let selected = if crate::context::list_dir_entries(&cwd, "").is_empty() {
+                    0
+                } else {
+                    1
+                };
+                Overlay::DirPicker {
+                    query: String::new(),
+                    selected,
+                    anchor,
+                }
             }
             PickerKind::Branch => {
                 let items = crate::git::branches(&cwd);
-                let current = self.focused_pane().map(|p| p.git_branch.clone()).unwrap_or_default();
-                let selected = items.iter().position(|b| crate::context::name_eq(b, &current)).unwrap_or(0);
-                Overlay::BranchPicker { query: String::new(), selected, anchor, current }
+                let current = self
+                    .focused_pane()
+                    .map(|p| p.git_branch.clone())
+                    .unwrap_or_default();
+                let selected = items
+                    .iter()
+                    .position(|b| crate::context::name_eq(b, &current))
+                    .unwrap_or(0);
+                Overlay::BranchPicker {
+                    query: String::new(),
+                    selected,
+                    anchor,
+                    current,
+                }
             }
         };
         self.picker_rect = None;
@@ -439,6 +557,7 @@ impl App {
     // ------------------------------------------------------------ tabs
 
     fn spawn_pane(&mut self, mut pane: Pane, ctx: &egui::Context) -> PaneId {
+        pane.shell_started = false;
         match Shell::spawn(&pane.cwd, 24, 100, ctx.clone()) {
             Ok(mut s) => {
                 s.stream.set_palette(self.theme.palette());
@@ -465,14 +584,28 @@ impl App {
     /// directorio de su pestaña activa si no se pasa uno explícito.
     pub fn new_tab_in(&mut self, ctx: &egui::Context, cwd: Option<PathBuf>, ws: Option<usize>) {
         let cwd = cwd.or_else(|| {
-            let active_id = ws.and_then(|wi| crate::workspaces::active_tab_id(&self.workspaces, wi))?;
+            let active_id =
+                ws.and_then(|wi| crate::workspaces::active_tab_id(&self.workspaces, wi))?;
             let tab = self.tabs.iter().find(|t| t.id == active_id)?;
             self.panes.get(&tab.focused).map(|p| p.cwd.clone())
         });
         let pid = self.new_pane(ctx, cwd);
         let id = self.id();
-        let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
-        self.tabs.insert(at, Tab { id, custom_title: None, color: None, root: Node::Leaf(pid), focused: pid });
+        let at = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                custom_title: None,
+                color: None,
+                root: Node::Leaf(pid),
+                focused: pid,
+            },
+        );
         self.active = at;
         if let Some(wi) = ws {
             if let Some(w) = self.workspaces.get_mut(wi) {
@@ -484,7 +617,12 @@ impl App {
         self.dirty = true;
     }
 
-    fn restore_node(&mut self, n: &SavedNode, ctx: &egui::Context, leaves: &mut Vec<PaneId>) -> Node {
+    fn restore_node(
+        &mut self,
+        n: &SavedNode,
+        ctx: &egui::Context,
+        leaves: &mut Vec<PaneId>,
+    ) -> Node {
         match n {
             SavedNode::Leaf(p) => {
                 let id = self.id();
@@ -496,7 +634,8 @@ impl App {
                 if let Some(cmd) = running_cmd {
                     if let Some(pane) = self.panes.get_mut(&id) {
                         // Usar la función resume_command para decidir qué hacer
-                        let resume = crate::model::resume_command(&cmd, self.settings.resume_claude);
+                        let resume =
+                            crate::model::resume_command(&cmd, self.settings.resume_claude);
                         match resume {
                             Some(rcmd) => {
                                 // Auto-relanzar: encolar para que se ejecute cuando el shell esté listo
@@ -512,7 +651,12 @@ impl App {
                 leaves.push(id);
                 Node::Leaf(id)
             }
-            SavedNode::Split { horizontal, ratio, a, b } => Node::Split {
+            SavedNode::Split {
+                horizontal,
+                ratio,
+                a,
+                b,
+            } => Node::Split {
                 horizontal: *horizontal,
                 ratio: ratio.clamp(0.1, 0.9),
                 a: Box::new(self.restore_node(a, ctx, leaves)),
@@ -524,22 +668,42 @@ impl App {
     fn restore_tab(&mut self, t: &SavedTab, ctx: &egui::Context) {
         let mut leaves = Vec::new();
         let root = self.restore_node(&t.root, ctx, &mut leaves);
-        let focused = leaves.get(t.focused_index).or(leaves.first()).copied().unwrap_or(0);
+        let focused = leaves
+            .get(t.focused_index)
+            .or(leaves.first())
+            .copied()
+            .unwrap_or(0);
         let id = self.id();
-        self.tabs.push(Tab { id, custom_title: t.custom_title.clone(), color: t.color, root, focused });
+        self.tabs.push(Tab {
+            id,
+            custom_title: t.custom_title.clone(),
+            color: t.color,
+            root,
+            focused,
+        });
     }
 
     pub fn close_tab(&mut self, index: usize, ctx: &egui::Context) {
+        self.close_tab_inner(index, ctx, false);
+    }
+
+    /// Cierra una pestaña. `por_salida` indica que el intérprete de su único
+    /// panel terminó: en ese caso no se abre una pestaña nueva al quedar vacía,
+    /// se cierra la ventana (y se guarda la sesión vacía antes).
+    fn close_tab_inner(&mut self, index: usize, ctx: &egui::Context, por_salida: bool) {
         if index >= self.tabs.len() {
             return;
         }
         self.tab_drag = None;
         let tab = self.tabs.remove(index);
         self.workspaces = crate::workspaces::remove_tab(&self.workspaces, tab.id);
-        if let Some(s) = save_tab(&tab, &self.panes) {
-            self.closed_tabs.push(s);
-            if self.closed_tabs.len() > 20 {
-                self.closed_tabs.remove(0);
+        // Una pestaña cerrada por `exit` no se ofrece en "reabrir sesión".
+        if !por_salida {
+            if let Some(s) = save_tab(&tab, &self.panes) {
+                self.closed_tabs.push(s);
+                if self.closed_tabs.len() > 20 {
+                    self.closed_tabs.remove(0);
+                }
             }
         }
         let mut leaves = Vec::new();
@@ -547,26 +711,51 @@ impl App {
         for l in leaves {
             self.panes.remove(&l);
         }
+        self.focus_input = true;
+        self.dirty = true;
         if self.tabs.is_empty() {
-            self.new_tab(ctx, None);
-            self.active = 0;
+            if por_salida {
+                // Persistir ANTES del Close: la pestaña terminada no debe volver
+                // al reabrir; sin pestañas guardadas se crea una sesión nueva.
+                self.save_all(ctx);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.new_tab(ctx, None);
+                self.active = 0;
+            }
         } else if self.active >= self.tabs.len() || self.active > index {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
-        self.focus_input = true;
-        self.dirty = true;
     }
 
-    /// Cierra un panel por id (lo use el mouse o el atajo ⌘W con el enfocado).
+    /// Cierra un panel por id (lo use el mouse, el atajo ⌘W o la salida del shell).
     pub fn close_pane_id(&mut self, pid: PaneId, ctx: &egui::Context) {
-        let ti = self.active;
+        self.close_pane_id_inner(pid, ctx, false);
+    }
+
+    fn tab_of_pane(&self, pid: PaneId) -> Option<usize> {
+        self.tabs.iter().position(|t| {
+            let mut leaves = Vec::new();
+            t.root.leaves(&mut leaves);
+            leaves.contains(&pid)
+        })
+    }
+
+    fn close_pane_id_inner(&mut self, pid: PaneId, ctx: &egui::Context, por_salida: bool) {
+        // El panel puede estar en una pestaña que no es la activa (caso típico:
+        // un `exit` en un panel en segundo plano).
+        let Some(ti) = self.tab_of_pane(pid) else {
+            return;
+        };
         let mut leaves = Vec::new();
         self.tabs[ti].root.leaves(&mut leaves);
         if leaves.len() <= 1 {
-            self.close_tab(ti, ctx);
+            self.close_tab_inner(ti, ctx, por_salida);
             return;
         }
-        let Some(pos) = leaves.iter().position(|&l| l == pid) else { return };
+        let Some(pos) = leaves.iter().position(|&l| l == pid) else {
+            return;
+        };
         if !self.tabs[ti].root.remove(pid) {
             return;
         }
@@ -576,6 +765,12 @@ impl App {
         self.tabs[ti].focused = after[pos.min(after.len() - 1)];
         self.focus_input = true;
         self.dirty = true;
+    }
+
+    /// Un intérprete terminó por sí mismo: cerrar su panel, o la pestaña si
+    /// era el único panel, o la ventana si era la última pestaña.
+    fn close_pane_after_exit(&mut self, pid: PaneId, ctx: &egui::Context) {
+        self.close_pane_id_inner(pid, ctx, true);
     }
 
     fn close_pane(&mut self, ctx: &egui::Context) {
@@ -598,7 +793,9 @@ impl App {
         if let Some(t) = &tab.custom_title {
             return t.clone();
         }
-        let Some(p) = self.panes.get(&tab.focused) else { return "Terminal".into() };
+        let Some(p) = self.panes.get(&tab.focused) else {
+            return "Terminal".into();
+        };
         if let Some(r) = &p.running {
             if !p.program_title.is_empty() {
                 return p.program_title.clone();
@@ -668,7 +865,9 @@ impl App {
 
     /// Cierra todas las pestañas del workspace y lo elimina.
     pub fn close_workspace(&mut self, wi: usize, ctx: &egui::Context) {
-        let Some(w) = self.workspaces.get(wi) else { return };
+        let Some(w) = self.workspaces.get(wi) else {
+            return;
+        };
         let ids = w.tabs.clone();
         self.workspaces = crate::workspaces::ungroup(&self.workspaces, wi);
         for id in ids {
@@ -703,7 +902,9 @@ impl App {
     fn focus_direction(&mut self, dx: f32, dy: f32) {
         let ti = self.active;
         let cur = self.tabs[ti].focused;
-        let Some(r) = self.pane_rects.get(&cur).copied() else { return };
+        let Some(r) = self.pane_rects.get(&cur).copied() else {
+            return;
+        };
         let mut leaves = Vec::new();
         self.tabs[ti].root.leaves(&mut leaves);
         let c = r.center();
@@ -712,7 +913,9 @@ impl App {
             if l == cur {
                 continue;
             }
-            let Some(o) = self.pane_rects.get(&l) else { continue };
+            let Some(o) = self.pane_rects.get(&l) else {
+                continue;
+            };
             let d = o.center() - c;
             let along = d.x * dx + d.y * dy;
             if along <= 1.0 {
@@ -779,7 +982,9 @@ impl App {
                     });
                 if in_workspace.is_none() {
                     if !self.tabs.is_empty() {
-                        self.active = (self.active as isize + self.tabs.len() as isize + delta) as usize % self.tabs.len();
+                        self.active = (self.active as isize + self.tabs.len() as isize + delta)
+                            as usize
+                            % self.tabs.len();
                     }
                     self.settings_selected = false;
                     self.focus_input = true;
@@ -793,7 +998,8 @@ impl App {
                     if let Some(pos) = items.iter().position(|it| it.tab_ids.contains(&cur)) {
                         if let Some(next) = items.get(pos + 1) {
                             let target = if let Some(wi) = next.workspace {
-                                crate::workspaces::active_tab_id(&self.workspaces, wi).unwrap_or(next.tab_ids[0])
+                                crate::workspaces::active_tab_id(&self.workspaces, wi)
+                                    .unwrap_or(next.tab_ids[0])
                             } else {
                                 next.tab_ids[0]
                             };
@@ -818,7 +1024,10 @@ impl App {
             }
             Action::RenameTab => {
                 let text = self.tab_title(&self.tabs[self.active]);
-                self.overlay = Overlay::RenameTab { index: self.active, text };
+                self.overlay = Overlay::RenameTab {
+                    index: self.active,
+                    text,
+                };
             }
             Action::CycleTabColor => {
                 let t = &mut self.tabs[self.active];
@@ -836,11 +1045,20 @@ impl App {
                 self.dirty = true;
             }
             Action::Find => {
-                self.find = Some(FindState { query: String::new(), current: 0 });
+                self.find = Some(FindState {
+                    query: String::new(),
+                    current: 0,
+                });
             }
             Action::HistorySearch => {
-                let q = self.focused_pane().map(|p| p.input.clone()).unwrap_or_default();
-                self.overlay = Overlay::History { query: q, selected: 0 };
+                let q = self
+                    .focused_pane()
+                    .map(|p| p.input.clone())
+                    .unwrap_or_default();
+                self.overlay = Overlay::History {
+                    query: q,
+                    selected: 0,
+                };
             }
             Action::OpenSettings => {
                 let page = self.last_settings_page;
@@ -848,7 +1066,10 @@ impl App {
             }
             Action::Keybindings => self.open_settings(SettingsPage::Keyboard),
             Action::ThemeChooser => {
-                let selected = theme::themes().iter().position(|t| t.name == self.theme.name).unwrap_or(0);
+                let selected = theme::themes()
+                    .iter()
+                    .position(|t| t.name == self.theme.name)
+                    .unwrap_or(0);
                 self.overlay = Overlay::Themes {
                     selected,
                     query: String::new(),
@@ -877,8 +1098,14 @@ impl App {
             }
             Action::CopyCommand | Action::CopyOutput => {
                 let text = self.focused_pane().and_then(|p| {
-                    let b = p.blocks.get(p.selected_block.or(p.blocks.len().checked_sub(1))?)?;
-                    Some(if act == Action::CopyCommand { b.command.clone() } else { b.output.plain_text() })
+                    let b = p
+                        .blocks
+                        .get(p.selected_block.or(p.blocks.len().checked_sub(1))?)?;
+                    Some(if act == Action::CopyCommand {
+                        b.command.clone()
+                    } else {
+                        b.output.plain_text()
+                    })
                 });
                 if let Some(t) = text {
                     ctx.copy_text(t);
@@ -1002,7 +1229,13 @@ impl App {
 
     /// Fill in exit codes of history entries from blocks that just finished.
     fn update_history_exit(&mut self, command: &str, code: i32) {
-        if let Some(e) = self.history.entries.iter_mut().rev().find(|e| e.command == command) {
+        if let Some(e) = self
+            .history
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|e| e.command == command)
+        {
             e.exit_code = Some(code);
             self.history_dirty = true;
         }
@@ -1014,14 +1247,23 @@ impl App {
         let window = ctx.input(|i| {
             let vp = i.viewport();
             match (vp.outer_rect, vp.inner_rect) {
-                (Some(o), Some(inner)) => Some(SavedWindow { x: o.min.x, y: o.min.y, w: inner.width(), h: inner.height() }),
+                (Some(o), Some(inner)) => Some(SavedWindow {
+                    x: o.min.x,
+                    y: o.min.y,
+                    w: inner.width(),
+                    h: inner.height(),
+                }),
                 _ => None,
             }
         });
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
         SavedSession {
             version: 1,
-            tabs: self.tabs.iter().filter_map(|t| save_tab(t, &self.panes)).collect(),
+            tabs: self
+                .tabs
+                .iter()
+                .filter_map(|t| save_tab(t, &self.panes))
+                .collect(),
             active: self.active,
             window: window.or_else(|| self.window.clone()),
             saved_at: chrono::Local::now().timestamp_millis(),
@@ -1097,20 +1339,34 @@ impl App {
             self.overlay = if matches!(self.overlay, Overlay::Palette { .. }) {
                 Overlay::None
             } else {
-                Overlay::Palette { query: String::new(), selected: 0 }
+                Overlay::Palette {
+                    query: String::new(),
+                    selected: 0,
+                }
             };
         }
         // ⌘1..⌘9 activan el item N de la barra lateral (pestaña suelta o
         // workspace, contando como uno). ⌘(items+1) selecciona Configuración
         // sólo si la vista está abierta.
-        let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        let nums = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
         let items = crate::workspaces::sidebar_items(&ids, &self.workspaces);
         for (n, k) in nums.iter().enumerate() {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(cmd, *k))) {
                 if let Some(item) = items.get(n) {
                     let id = if let Some(wi) = item.workspace {
-                        crate::workspaces::active_tab_id(&self.workspaces, wi).or(item.tab_ids.first().copied())
+                        crate::workspaces::active_tab_id(&self.workspaces, wi)
+                            .or(item.tab_ids.first().copied())
                     } else {
                         item.tab_ids.first().copied()
                     };
@@ -1126,7 +1382,10 @@ impl App {
         }
         // Ctrl-R opens history search unless a full-screen program has the keyboard.
         let raw = self.focused_raw_mode();
-        if !raw && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL, Key::R))) {
+        if !raw
+            && ctx
+                .input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL, Key::R)))
+        {
             fired.push(Action::HistorySearch);
         }
         for f in fired {
@@ -1136,8 +1395,13 @@ impl App {
 
     /// True when keystrokes should go straight to the running program.
     pub fn focused_raw_mode(&self) -> bool {
-        let Some(t) = self.tabs.get(self.active) else { return false };
-        self.panes.get(&t.focused).map(|p| p.is_running() || p.in_alt_screen()).unwrap_or(false)
+        let Some(t) = self.tabs.get(self.active) else {
+            return false;
+        };
+        self.panes
+            .get(&t.focused)
+            .map(|p| p.is_running() || p.in_alt_screen())
+            .unwrap_or(false)
     }
 
     // ------------------------------------------------------------ ui
@@ -1159,21 +1423,29 @@ impl App {
                 self.pane_rects.insert(id, rect);
                 crate::pane_ui::show_pane(self, ui, id, rect);
             }
-            Node::Split { horizontal, ratio, .. } => {
+            Node::Split {
+                horizontal, ratio, ..
+            } => {
                 let gap = 1.0;
                 let (ra, rb, divider) = if horizontal {
                     let x = rect.left() + rect.width() * ratio;
                     (
                         egui::Rect::from_min_max(rect.min, egui::pos2(x - gap, rect.bottom())),
                         egui::Rect::from_min_max(egui::pos2(x + gap, rect.top()), rect.max),
-                        egui::Rect::from_min_max(egui::pos2(x - 3.0, rect.top()), egui::pos2(x + 3.0, rect.bottom())),
+                        egui::Rect::from_min_max(
+                            egui::pos2(x - 3.0, rect.top()),
+                            egui::pos2(x + 3.0, rect.bottom()),
+                        ),
                     )
                 } else {
                     let y = rect.top() + rect.height() * ratio;
                     (
                         egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), y - gap)),
                         egui::Rect::from_min_max(egui::pos2(rect.left(), y + gap), rect.max),
-                        egui::Rect::from_min_max(egui::pos2(rect.left(), y - 3.0), egui::pos2(rect.right(), y + 3.0)),
+                        egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), y - 3.0),
+                            egui::pos2(rect.right(), y + 3.0),
+                        ),
                     )
                 };
                 let mut pa = node_path.clone();
@@ -1184,14 +1456,26 @@ impl App {
                 self.layout_node(ui, pb, rb);
                 let id = egui::Id::new(("divider", self.tabs[ti].id, node_path.clone()));
                 let resp = ui.interact(divider, id, egui::Sense::drag());
-                let line_color = if resp.hovered() || resp.dragged() { self.theme.accent } else { self.theme.border() };
+                let line_color = if resp.hovered() || resp.dragged() {
+                    self.theme.accent
+                } else {
+                    self.theme.border()
+                };
                 if horizontal {
-                    ui.painter().vline(divider.center().x, rect.y_range(), egui::Stroke::new(1.0, line_color));
+                    ui.painter().vline(
+                        divider.center().x,
+                        rect.y_range(),
+                        egui::Stroke::new(1.0, line_color),
+                    );
                     if resp.hovered() || resp.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                     }
                 } else {
-                    ui.painter().hline(rect.x_range(), divider.center().y, egui::Stroke::new(1.0, line_color));
+                    ui.painter().hline(
+                        rect.x_range(),
+                        divider.center().y,
+                        egui::Stroke::new(1.0, line_color),
+                    );
                     if resp.hovered() || resp.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
                     }
@@ -1219,15 +1503,26 @@ impl App {
         }
     }
 
-    fn pump_all(&mut self) {
+    fn pump_all(&mut self, ctx: &egui::Context) {
         let mut finished: Vec<(String, i32)> = Vec::new();
         let mut finished_panes: Vec<PaneId> = Vec::new();
+        let mut exited_panes: Vec<PaneId> = Vec::new();
         let mut changed = false;
         for p in self.panes.values_mut() {
             let before = p.blocks.len();
             let pid = p.id;
+            let was_alive = p.alive();
+            let started_ok = p.shell_started && p.spawn_error.is_none();
             if p.pump() {
                 changed = true;
+            }
+            if should_close_on_shell_exit(
+                was_alive,
+                p.alive(),
+                started_ok,
+                self.settings.close_on_exit,
+            ) {
+                exited_panes.push(pid);
             }
             for b in &p.blocks[before..] {
                 if let Some(code) = b.exit_code {
@@ -1245,17 +1540,28 @@ impl App {
                 p.invalidate_git();
             }
         }
+        // Cerrar después del bucle: no se puede mutar `panes` mientras se itera.
+        // Si el panel era el único de su pestaña, se cierra la pestaña; si era
+        // la última, se cierra la ventana (guardando la sesión sin esa pestaña).
+        for pid in exited_panes {
+            self.close_pane_after_exit(pid, ctx);
+        }
         if changed {
             self.dirty = true;
         }
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        let Some((path, frames)) = self.screenshot.as_mut() else { return };
+        let Some((path, frames)) = self.screenshot.as_mut() else {
+            return;
+        };
         *frames += 1;
         ctx.request_repaint();
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-        let busy = self.panes.values().any(|p| (p.is_running() || !p.queued.is_empty()) && p.alive());
+        let busy = self
+            .panes
+            .values()
+            .any(|p| (p.is_running() || !p.queued.is_empty()) && p.alive());
         let secs = self.started.elapsed().as_secs_f32();
         if *frames >= 120 && secs > 1.5 && (!busy || secs > 10.0) && !self.screenshot_requested {
             self.screenshot_requested = true;
@@ -1286,7 +1592,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.pump_all();
+        self.pump_all(ctx);
         for p in self.panes.values_mut() {
             if p.poll_git(ctx) {
                 self.dirty = true;
@@ -1341,9 +1647,16 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_all(&ctx);
         }
-        if self.overlay == Overlay::None || matches!(self.overlay, Overlay::History { .. } | Overlay::Completions { .. }) {
+        if self.overlay == Overlay::None
+            || matches!(
+                self.overlay,
+                Overlay::History { .. } | Overlay::Completions { .. }
+            )
+        {
             self.shortcuts(&ctx);
-        } else if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::P))) {
+        } else if ctx
+            .input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::P)))
+        {
             self.overlay = Overlay::None;
         }
 
@@ -1359,34 +1672,37 @@ impl eframe::App for App {
         if self.sidebar_visible {
             crate::sidebar::sidebar(self, ui);
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(self.theme.background)).show(ui, |ui| {
-            let full = ui.max_rect();
-            // La fila de pestañas vive DENTRO del área principal: empieza a la
-            // derecha de la barra lateral y reduce la altura de los paneles.
-            let strip_h = if self.workspace_of_active().is_some() && !self.settings_selected {
-                crate::tabstrip::HEIGHT
-            } else {
-                0.0
-            };
-            if strip_h > 0.0 {
-                let strip_rect = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), strip_h));
-                crate::tabstrip::tabstrip(self, ui, strip_rect);
-            }
-            let rect = egui::Rect::from_min_max(
-                egui::pos2(full.left(), full.top() + strip_h),
-                full.max,
-            );
-            self.pane_rects.clear();
-            let panes = &self.panes;
-            self.wheel_accum.retain(|id, _| panes.contains_key(id));
-            self.mouse_last_cell.retain(|id, _| panes.contains_key(id));
-            self.chip_anchors.clear();
-            if self.settings_selected {
-                crate::settings_page::show(self, ui, rect);
-            } else if !self.tabs.is_empty() {
-                self.layout_node(ui, Vec::new(), rect);
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(self.theme.background))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                // La fila de pestañas vive DENTRO del área principal: empieza a la
+                // derecha de la barra lateral y reduce la altura de los paneles.
+                let strip_h = if self.workspace_of_active().is_some() && !self.settings_selected {
+                    crate::tabstrip::HEIGHT
+                } else {
+                    0.0
+                };
+                if strip_h > 0.0 {
+                    let strip_rect =
+                        egui::Rect::from_min_size(full.min, egui::vec2(full.width(), strip_h));
+                    crate::tabstrip::tabstrip(self, ui, strip_rect);
+                }
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), full.top() + strip_h),
+                    full.max,
+                );
+                self.pane_rects.clear();
+                let panes = &self.panes;
+                self.wheel_accum.retain(|id, _| panes.contains_key(id));
+                self.mouse_last_cell.retain(|id, _| panes.contains_key(id));
+                self.chip_anchors.clear();
+                if self.settings_selected {
+                    crate::settings_page::show(self, ui, rect);
+                } else if !self.tabs.is_empty() {
+                    self.layout_node(ui, Vec::new(), rect);
+                }
+            });
         crate::overlays::show(self, &ctx);
     }
 
@@ -1395,7 +1711,11 @@ impl eframe::App for App {
         // this catches quitting through the OS.
         if self.dirty || self.history_dirty {
             if !self.readonly {
-                let tabs: Vec<SavedTab> = self.tabs.iter().filter_map(|t| save_tab(t, &self.panes)).collect();
+                let tabs: Vec<SavedTab> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| save_tab(t, &self.panes))
+                    .collect();
                 let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
                 let s = SavedSession {
                     version: 1,
@@ -1417,7 +1737,9 @@ impl eframe::App for App {
 }
 
 pub fn short_path(p: &str) -> String {
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
+    let home = dirs::home_dir()
+        .map(|h| h.to_string_lossy().to_string())
+        .unwrap_or_default();
     if !home.is_empty() && (p == home || p.starts_with(&(home.clone() + "/"))) {
         format!("~{}", &p[home.len()..])
     } else {
