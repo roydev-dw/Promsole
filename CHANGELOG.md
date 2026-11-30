@@ -1,0 +1,31 @@
+# Novedades de Promsole
+
+## 0.1.7
+
+- Instala la skill de Promsole para Claude Code desde Configuración → Funciones → Claude Code: ves si está instalada o desactualizada y la instalas o actualizas con un botón. Gracias a @jonathanleivag (#3).
+- Corrección menor en Windows: sin avisos del compilador en el control remoto.
+
+## 0.1.6
+
+- Después de actualizar, Promsole te ofrece "Reiniciar ahora": guarda tus pestañas y workspaces, se cierra y se vuelve a abrir en la versión nueva.
+- En Windows te avisa que cierres y vuelvas a abrir la app para terminar.
+
+## 0.1.5
+
+- El buscador de la barra lateral usa el prompt ❯ en el color de acento del tema, igual que la línea de comandos.
+- Iconos de la barra lateral dibujados, con el mismo tamaño y grosor, y alineados con el texto.
+- Tarjetas de pestaña con espacio parejo, y el icono en color de acento solo en la pestaña activa.
+
+## 0.1.4
+
+- Campanita de novedades en la barra superior: un punto te avisa cuando hay una versión nueva y su panel te deja actualizar o buscar ahora.
+- La barra superior queda solo con la campanita y tus iniciales, ahora entre llaves ({GP}) y en el color de acento del tema.
+- El botón Actualizar ejecuta `brew update` antes de actualizar, para que Homebrew encuentre la versión nueva.
+
+## 0.1.3
+
+- Control remoto para agentes: Claude Code puede abrir pestañas, ejecutar comandos, leer su salida y armar workspaces en Promsole con `promsole ctl`, y cada acción la apruebas tú. Gracias a @jonathanleivag (#2).
+
+## 0.1.2
+
+- Aviso de nuevas versiones dentro de la app, con botón para actualizar con Homebrew o Scoop.

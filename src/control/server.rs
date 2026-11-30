@@ -45,6 +45,7 @@ pub fn latest_file() -> PathBuf {
 /// 32 bytes aleatorios en hexadecimal (64 caracteres).
 pub fn new_token() -> String {
     let mut buf = [0u8; 32];
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut filled = false;
     #[cfg(unix)]
     {

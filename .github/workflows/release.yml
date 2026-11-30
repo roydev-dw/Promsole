@@ -77,11 +77,20 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          path: src
       - name: Combine checksums
         run: cat SHA256SUMS-*.txt > SHA256SUMS.txt
+      - name: Release notes from CHANGELOG.md
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          awk -v v="## $VER" '$0==v{f=1;next} /^## /{f=0} f' src/CHANGELOG.md | sed '/./,$!d' > NOTES.md
+          [ -s NOTES.md ] || echo "Promsole $VER" > NOTES.md
+          cat NOTES.md
       - uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: NOTES.md
           files: |
             Promsole-*-macos.zip
             Promsole-*-windows-x64.zip
