@@ -10,6 +10,17 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 use crate::stream::{Performer, Stream};
 
+/// Marcadores de integración que entiende `stream.rs`, en bytes reales.
+/// El hook de zsh los escribe con los escapes de `printf` (`\e`, `\a`) y el
+/// script de PowerShell usa exactamente estas mismas secuencias.
+const OSC_PROMPT_START: &str = "\x1b]133;A\x07";
+const OSC_COMMAND_START: &str = "\x1b]133;C\x07";
+/// Prefijo: va seguido del código de salida y de `OSC_BEL`.
+const OSC_COMMAND_END: &str = "\x1b]133;D;";
+/// Prefijo: va seguido de `file://<host>/<ruta>` y de `OSC_BEL`.
+const OSC_CWD: &str = "\x1b]7;file://";
+const OSC_BEL: &str = "\x07";
+
 const ZSH_ENV: &str = r#"# Promsole shell integration (zsh)
 __ts_zdotdir="$ZDOTDIR"
 ZDOTDIR="${TS_USER_ZDOTDIR:-$HOME}"
@@ -94,6 +105,59 @@ trap '[ "$__ts_in_cmd" = 2 ] && __ts_in_cmd=0; __ts_preexec' DEBUG
 PS1=''; PS2=''
 "#;
 
+/// Plantilla del script de integración para PowerShell. Los tokens `__PS_*__` se
+/// sustituyen por los bytes reales de los marcadores al generar el script, para
+/// que zsh y PowerShell emitan exactamente lo mismo que espera `stream.rs`.
+const PS_INTEGRATION_TEMPLATE: &str = r##"# Promsole shell integration (PowerShell)
+# Generado por Promsole. No editar a mano.
+
+function global:prompt {
+    # Fin del comando anterior: OSC 133;D;<code> BEL.
+    # $LASTEXITCODE manda para comandos nativos; $? para cmdlets de PowerShell.
+    $code = 0
+    if ($null -ne $global:LASTEXITCODE) {
+        $code = [int]$global:LASTEXITCODE
+    } elseif (-not $?) {
+        $code = 1
+    }
+    $global:LASTEXITCODE = $null
+    [Console]::Write("__PS_D__$code__PS_BEL__")
+
+    # Directorio de trabajo: OSC 7;file://<equipo>/<ruta con />. La barra
+    # inicial se añade al juntar el host con la unidad (C:/... -> /C:/...).
+    $path = (Get-Location).Path.Replace('\', '/').Replace(' ', '%20')
+    $hostName = $env:COMPUTERNAME
+    [Console]::Write("__PS_CWD__$hostName/$path__PS_BEL__")
+
+    # Prompt listo: OSC 133;A BEL.
+    [Console]::Write("__PS_A__")
+    return "$($executionContext.SessionState.Path.CurrentLocation)> "
+}
+
+# PSReadLine no está disponible en todas las ediciones: si está, enganchamos
+# Enter para avisar antes de ejecutar (OSC 133;C BEL) y luego aceptar la línea.
+if (Get-Module -ListAvailable -Name PSReadLine) {
+    Import-Module PSReadLine -ErrorAction SilentlyContinue
+    if (Get-Command -Name Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
+        Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
+            [Console]::Write("__PS_C__")
+            [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+        }
+    }
+}
+"##;
+
+/// Devuelve el script de integración de PowerShell con los marcadores reales.
+/// Función pura: no depende del sistema operativo ni del entorno.
+pub fn powershell_integration_script() -> String {
+    PS_INTEGRATION_TEMPLATE
+        .replace("__PS_A__", OSC_PROMPT_START)
+        .replace("__PS_C__", OSC_COMMAND_START)
+        .replace("__PS_D__", OSC_COMMAND_END)
+        .replace("__PS_CWD__", OSC_CWD)
+        .replace("__PS_BEL__", OSC_BEL)
+}
+
 pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("TS_DATA_DIR") {
         if !d.is_empty() {
@@ -118,11 +182,31 @@ fn write_integration(dir: &Path) -> std::io::Result<()> {
     std::fs::write(zdir.join(".zshrc"), ZSH_RC)?;
     std::fs::write(zdir.join(".zlogin"), ZSH_LOGIN)?;
     std::fs::write(dir.join("shell").join("bashrc"), BASH_RC)?;
+    // Mismo script en todos los sistemas: en Windows lo usa PowerShell y en
+    // los demás queda disponible sin coste para fines de depuración.
+    std::fs::write(dir.join("promsole-integration.ps1"), powershell_integration_script())?;
     Ok(())
 }
 
+/// En Unix se respeta $SHELL (con zsh como respaldo).
+#[cfg(not(windows))]
 pub fn user_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// En Windows no hay $SHELL: se usa pwsh.exe si está en algún directorio de
+/// %PATH% (separador ';'), si no powershell.exe. `Settings` no tiene campo de
+/// shell (se añadirá en otra tarea), así que no se consulta aquí.
+#[cfg(windows)]
+pub fn user_shell() -> String {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.join("pwsh.exe").is_file() {
+                return "pwsh.exe".into();
+            }
+        }
+    }
+    "powershell.exe".into()
 }
 
 pub struct Shell {
@@ -150,21 +234,34 @@ impl Shell {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "zsh".into());
+        let lower = name.to_ascii_lowercase();
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(&shell);
-        if name == "zsh" {
+        if lower == "zsh" {
             cmd.arg("-l");
             if let Ok(z) = std::env::var("ZDOTDIR") {
                 cmd.env("TS_USER_ZDOTDIR", z);
             }
             cmd.env("ZDOTDIR", dir.join("shell").join("zsh"));
-        } else if name == "bash" {
+        } else if lower == "bash" {
             cmd.arg("--rcfile");
             cmd.arg(dir.join("shell").join("bashrc"));
             cmd.arg("-i");
+        } else if matches!(lower.as_str(), "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe") {
+            // El script define `prompt` y el manejador de Enter, que emiten los
+            // mismos marcadores que el hook de zsh. -NoExit mantiene la sesión
+            // interactiva después de ejecutarlo.
+            cmd.arg("-NoLogo");
+            cmd.arg("-NoExit");
+            cmd.arg("-ExecutionPolicy");
+            cmd.arg("Bypass");
+            cmd.arg("-File");
+            cmd.arg(dir.join("promsole-integration.ps1"));
+        } else if matches!(lower.as_str(), "cmd" | "cmd.exe") {
+            // cmd.exe no entiende nuestras secuencias: se lanza sin integración.
         } else {
             cmd.arg("-l");
         }
@@ -277,4 +374,62 @@ impl Drop for Shell {
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::Marker;
+
+    #[test]
+    fn powershell_integration_usa_las_mismas_secuencias_que_el_hook_de_zsh() {
+        let script = powershell_integration_script();
+        // Bytes reales: exactamente lo que stream.rs sabe interpretar.
+        assert!(script.contains(OSC_PROMPT_START), "falta OSC 133;A");
+        assert!(script.contains(OSC_COMMAND_START), "falta OSC 133;C");
+        assert!(script.contains(OSC_COMMAND_END), "falta OSC 133;D;");
+        assert!(script.contains(OSC_CWD), "falta OSC 7;file://");
+        assert!(!script.contains("__PS_"), "queda algún token sin sustituir");
+        // El hook de zsh emite lo mismo con los escapes de printf.
+        assert!(ZSH_RC.contains(r"\e]133;A\a"));
+        assert!(ZSH_RC.contains(r"\e]133;C\a"));
+        assert!(ZSH_RC.contains(r"\e]133;D;%s\a"));
+        assert!(ZSH_RC.contains(r"\e]7;file://%s%s\a"));
+    }
+
+    #[test]
+    fn powershell_integration_lee_estado_y_engancha_enter() {
+        let script = powershell_integration_script();
+        assert!(script.contains("function global:prompt"));
+        assert!(script.contains("$LASTEXITCODE"));
+        assert!(script.contains("$?"), "debe consultar $? para cmdlets");
+        assert!(script.contains("COMPUTERNAME"));
+        assert!(script.contains("Set-PSReadLineKeyHandler -Key Enter"));
+        assert!(script.contains("[Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()"));
+        // El marcador C se escribe antes de aceptar la línea.
+        let c = script.find(OSC_COMMAND_START).unwrap();
+        let accept = script.find("AcceptLine()").unwrap();
+        assert!(c < accept);
+    }
+
+    #[test]
+    fn marcadores_de_la_integracion_son_loss_que_espera_el_parser() {
+        let bytes = format!(
+            "{}{}7{}{}/C:/Users/a%20b{}{}",
+            OSC_COMMAND_START, OSC_COMMAND_END, OSC_BEL, OSC_CWD, OSC_BEL, OSC_PROMPT_START
+        )
+        .into_bytes();
+        let mut st = Stream::default();
+        let mut parser = vte::Parser::new();
+        parser.advance(&mut Performer { s: &mut st }, &bytes);
+        assert_eq!(
+            st.markers,
+            vec![
+                Marker::CommandStart,
+                Marker::CommandEnd(7),
+                Marker::Cwd("/C:/Users/a b".into()),
+                Marker::PromptStart,
+            ]
+        );
+    }
 }
