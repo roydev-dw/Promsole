@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "promsole"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "dirs",
