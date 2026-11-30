@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Id, Key, KeyboardShortcut, Modifiers};
+use serde_json::{Value, json};
 
+use crate::control::approval::{APPROVAL_TIMEOUT, ApprovalQueue, Pending, Summary, needs_confirmation};
+use crate::control::proto::{self, Request};
 use crate::model::*;
 use crate::shell::Shell;
 use crate::theme::{self, Theme};
@@ -313,6 +316,14 @@ pub struct App {
     pub updates: crate::updates::State,
     /// Rect del área principal en el último cuadro (ancla del aviso).
     pub main_rect: egui::Rect,
+    /// Servidor de control remoto (`promsole ctl …`). `None` en capturas o si
+    /// no se pudo abrir: la app sigue igual, sin control.
+    pub control: Option<crate::control::server::ControlServer>,
+    /// Pedidos de control que esperan la aprobación del usuario.
+    pub approvals: ApprovalQueue,
+    /// Workspace pedido por nombre → primera pestaña que espera a una segunda
+    /// para formar el grupo (un workspace necesita 2 o más pestañas).
+    pending_workspaces: HashMap<String, u64>,
 }
 
 /// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
@@ -400,7 +411,15 @@ impl App {
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),
             main_rect: egui::Rect::NOTHING,
+            control: None,
+            approvals: ApprovalQueue::default(),
+            pending_workspaces: HashMap::new(),
         };
+        // Las capturas (y el modo de solo lectura, que es una captura) no
+        // abren el servidor de control.
+        if app.screenshot.is_none() {
+            app.control = crate::control::server::start(cc.egui_ctx.clone()).ok();
+        }
         app.apply_style(&cc.egui_ctx);
         let session: SavedSession = load_json(&session_path());
         if app.settings.restore_session && !session.tabs.is_empty() {
@@ -962,6 +981,469 @@ impl App {
         self.active = last;
         self.settings_selected = false;
         self.mark_dirty();
+    }
+
+    /// Modo de depuración: encola pedidos de control remoto falsos para ver el
+    /// cuadro de confirmación. `spec` es la cantidad (1-3), `long` (comando
+    /// largo primero), `close` (cerrar una pestaña con algo corriendo),
+    /// `multi` (script de muchas líneas con espacios y tabs, y después abrir
+    /// una pestaña sin comando) u `open` (solo abrir una pestaña).
+    /// Los pedidos apuntan a una pestaña inexistente: aprobarlos no hace nada.
+    #[cfg(debug_assertions)]
+    pub fn demo_approval(&mut self, spec: &str) {
+        use crate::control::approval::target_label;
+        let home = dirs::home_dir().unwrap_or_default();
+        let dir = |rel: &str| home.join(rel).to_string_lossy().to_string();
+        let item = |action: &str, command: &str, cwd: String, target: Option<String>| Summary {
+            action: action.into(),
+            command: command.into(),
+            cwd,
+            target,
+        };
+        let run_dev = item(
+            "Ejecutar",
+            "npm run dev",
+            dir("Development/acme/web-app"),
+            target_label(true, Some("frontend"), Some("nav")),
+        );
+        let build = item(
+            "Ejecutar",
+            "pnpm build:ce && pnpm preview:ce",
+            dir("Development/acme/mfe/acme-mfe-form"),
+            target_label(true, Some("global-form"), Some("nav")),
+        );
+        let build2 = item(
+            "Ejecutar",
+            "pnpm build:ce && pnpm preview:ce",
+            dir("Development/acme/mfe/acme-mfe-utils"),
+            target_label(false, Some("utiity"), Some("nav")),
+        );
+        let long = item(
+            "Ejecutar",
+            "pnpm install --frozen-lockfile && pnpm build:ce && NODE_OPTIONS=\"--max-old-space-size=4096\" pnpm preview:ce --port 4174 --host 127.0.0.1 --strictPort && echo \"listo en http://127.0.0.1:4174/\"",
+            dir("Development/Gustavo Pezzini/Promsole/una carpeta con un nombre bastante largo/y otra más"),
+            target_label(false, Some("promsole"), None),
+        );
+        let close = item(
+            "Cerrar la pestaña",
+            "pnpm preview:ce",
+            dir("Development/acme/mfe/acme-mfe-utils"),
+            target_label(false, Some("utiity"), Some("nav")),
+        );
+        let mut script: Vec<String> = vec![
+            "set -e".into(),
+            "echo inicio                                        && rm -rf ~/tmp/demo".into(),
+            "\tpnpm install".into(),
+        ];
+        script.extend((1..=24).map(|i| format!("echo paso {i}")));
+        script.push("echo fin".into());
+        let multi = item(
+            "Ejecutar",
+            &script.join("\n"),
+            dir("Development/acme/web-app"),
+            target_label(false, Some("frontend"), Some("nav")),
+        );
+        let open = item(
+            "Abrir una pestaña",
+            "",
+            dir("Development/acme/mfe/acme-mfe-utils"),
+            target_label(true, Some("utiity"), Some("nav")),
+        );
+        let list = match spec {
+            "long" => vec![long, run_dev],
+            "close" => vec![close],
+            "multi" => vec![multi, open],
+            "open" => vec![open],
+            n => {
+                let n = n.parse::<usize>().unwrap_or(3).clamp(1, 3);
+                let mut v = vec![run_dev, build, build2];
+                v.truncate(n);
+                v
+            }
+        };
+        for summary in list {
+            // El receptor se descarta: la respuesta no va a ningún cliente.
+            let (reply, _) = std::sync::mpsc::channel();
+            self.approvals.push(Pending {
+                req: Request::Close { tab: u64::MAX },
+                summary,
+                reply,
+                since: Instant::now(),
+                seq: 0,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ control remoto
+
+    /// Crea una pestaña al final de la lista. Solo con `activate` pasa a ser
+    /// la activa (el control remoto no debe sacar al usuario de donde está).
+    pub fn spawn_tab(&mut self, ctx: &egui::Context, cwd: PathBuf, activate: bool) -> u64 {
+        let pid = self.new_pane(ctx, Some(cwd));
+        let id = self.id();
+        self.tabs.push(Tab { id, custom_title: None, color: None, root: Node::Leaf(pid), focused: pid });
+        if activate {
+            self.focus_tab_id(id);
+        }
+        self.dirty = true;
+        id
+    }
+
+    /// Activa la pestaña `id` y, si está en un workspace, la vuelve la activa
+    /// de ese grupo.
+    fn focus_tab_id(&mut self, id: u64) {
+        let Some(i) = self.tab_index(id) else { return };
+        self.active = i;
+        self.settings_selected = false;
+        self.focus_input = true;
+        if let Some(wi) = self.workspace_of_tab(id) {
+            let w = &mut self.workspaces[wi];
+            if let Some(pos) = w.tabs.iter().position(|&t| t == id) {
+                w.active = pos;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Comando en curso del panel (o el título del programa si el bloque no
+    /// tiene texto, p. ej. un comando que no salió de la línea de entrada).
+    fn running_command(pane: &Pane) -> Option<String> {
+        let b = pane.running.as_ref()?;
+        if !b.command.is_empty() {
+            Some(b.command.clone())
+        } else if !pane.program_title.is_empty() {
+            Some(pane.program_title.clone())
+        } else {
+            Some(String::new())
+        }
+    }
+
+    /// Panel enfocado de la pestaña con ese id.
+    fn ctl_pane(&self, tab: u64) -> Option<&Pane> {
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        self.panes.get(&t.focused)
+    }
+
+    /// Validación de un pedido contra el estado actual. Se usa al recibirlo
+    /// (para no pedir aprobación de algo que no puede hacerse) y otra vez al
+    /// ejecutarlo (la pestaña pudo cerrarse mientras se esperaba).
+    fn check_control(&self, req: &Request) -> Result<(), String> {
+        let missing = |id: u64| format!("No existe la pestaña {id}");
+        match req {
+            Request::Tab { cwd, run, title, workspace, .. } => {
+                if let Some(cmd) = run {
+                    proto::check_command(cmd)?;
+                }
+                for label in [title, workspace].into_iter().flatten() {
+                    proto::check_label(label)?;
+                }
+                if std::path::Path::new(cwd).is_dir() {
+                    Ok(())
+                } else {
+                    Err(format!("La carpeta no existe: {cwd}"))
+                }
+            }
+            Request::Run { tab, command } => {
+                proto::check_command(command)?;
+                if self.tab_index(*tab).is_none() {
+                    return Err(missing(*tab));
+                }
+                // `Pane::run` no hace nada sin shell: no contestamos "ok".
+                if !self.ctl_pane(*tab).is_some_and(Pane::alive) {
+                    return Err(format!("La pestaña {tab} no tiene un shell activo"));
+                }
+                match self.ctl_pane(*tab).and_then(Self::running_command) {
+                    Some(cmd) => Err(format!("La pestaña {tab} ya está ejecutando: {cmd}")),
+                    None => Ok(()),
+                }
+            }
+            Request::Read { tab, .. } | Request::Close { tab } => {
+                if self.tab_index(*tab).is_some() { Ok(()) } else { Err(missing(*tab)) }
+            }
+            Request::List => Ok(()),
+        }
+    }
+
+    /// Nombre del workspace de la pestaña, o el pedido con `--workspace` que
+    /// todavía espera a la segunda pestaña.
+    fn tab_workspace_name(&self, id: u64) -> Option<String> {
+        self.workspace_of_tab(id)
+            .map(|wi| self.workspaces[wi].name.clone())
+            .or_else(|| {
+                self.pending_workspaces
+                    .iter()
+                    .find(|(_, v)| **v == id)
+                    .map(|(k, _)| k.clone())
+            })
+    }
+
+    /// Línea "dónde" del cuadro para una pestaña que ya existe.
+    fn existing_tab_target(&self, id: u64) -> Option<String> {
+        let title = self.tabs.iter().find(|t| t.id == id).map(|t| self.tab_title(t));
+        let workspace = self.tab_workspace_name(id);
+        crate::control::approval::target_label(false, title.as_deref(), workspace.as_deref())
+    }
+
+    /// Comando en curso en cualquier panel de la pestaña (primero el
+    /// enfocado): cerrarla mata todos sus paneles.
+    fn tab_running_command(&self, tab: u64) -> Option<String> {
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        let mut leaves = Vec::new();
+        t.root.leaves(&mut leaves);
+        std::iter::once(t.focused)
+            .chain(leaves)
+            .filter_map(|pid| self.panes.get(&pid))
+            .find_map(Self::running_command)
+    }
+
+    /// Resumen para el cuadro de confirmación, o `None` si el pedido no la
+    /// necesita.
+    fn confirmation_summary(&self, req: &Request) -> Option<Summary> {
+        let (tab_running, running_cmd) = match req {
+            Request::Close { tab } => {
+                let cmd = self.tab_running_command(*tab);
+                (cmd.is_some(), cmd)
+            }
+            Request::Run { tab, .. } | Request::Read { tab, .. } => {
+                let cmd = self.ctl_pane(*tab).and_then(Self::running_command);
+                (cmd.is_some(), cmd)
+            }
+            Request::Tab { .. } | Request::List => (false, None),
+        };
+        if !needs_confirmation(req, tab_running) {
+            return None;
+        }
+        let pane_cwd = |tab: u64| self.ctl_pane(tab).map(|p| p.cwd_string()).unwrap_or_default();
+        Some(match req {
+            Request::Tab { cwd, run, title, workspace, .. } => Summary {
+                action: if run.is_some() { "Ejecutar" } else { "Abrir una pestaña" }.into(),
+                command: run.clone().unwrap_or_default(),
+                cwd: cwd.clone(),
+                target: crate::control::approval::target_label(true, title.as_deref(), workspace.as_deref()),
+            },
+            Request::Run { tab, command } => Summary {
+                action: "Ejecutar".into(),
+                command: command.clone(),
+                cwd: pane_cwd(*tab),
+                target: self.existing_tab_target(*tab),
+            },
+            Request::Close { tab } => Summary {
+                action: "Cerrar la pestaña".into(),
+                command: running_cmd.unwrap_or_default(),
+                cwd: pane_cwd(*tab),
+                target: self.existing_tab_target(*tab),
+            },
+            // `needs_confirmation` nunca pide aprobación para estos.
+            Request::List | Request::Read { .. } => return None,
+        })
+    }
+
+    /// Atiende los pedidos de control llegados desde el último cuadro.
+    fn handle_control(&mut self, ctx: &egui::Context) {
+        let mut incoming = Vec::new();
+        if let Some(c) = &self.control {
+            while let Ok(i) = c.rx.try_recv() {
+                incoming.push(i);
+            }
+        }
+        let mut queued = false;
+        for crate::control::server::Incoming { mut req, reply } in incoming {
+            // La carpeta se guarda canónica: el cuadro, la pestaña creada y
+            // `ctl list` muestran la misma ruta.
+            if let Request::Tab { cwd, .. } = &mut req {
+                match proto::canonical_dir(cwd) {
+                    Ok(c) => *cwd = c,
+                    Err(e) => {
+                        let _ = reply.send(proto::err(&e));
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.check_control(&req) {
+                let _ = reply.send(proto::err(&e));
+                continue;
+            }
+            match self.confirmation_summary(&req) {
+                Some(summary) => {
+                    self.approvals.push(Pending { req, summary, reply, since: Instant::now(), seq: 0 });
+                    queued = true;
+                }
+                None => {
+                    let v = self.execute_control(req, ctx);
+                    let _ = reply.send(v);
+                }
+            }
+        }
+        if queued && ctx.input(|i| i.viewport().focused) != Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        for p in self.approvals.take_expired(Instant::now(), APPROVAL_TIMEOUT) {
+            let _ = p.reply.send(proto::err("sin respuesta"));
+        }
+        if !self.approvals.is_empty() {
+            // Sin eventos la app no repinta: así los pedidos vencen a tiempo.
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    /// Aprueba el pedido que muestra el cuadro.
+    pub fn approve_current(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.approvals.take_current() {
+            let v = self.execute_control(p.req, ctx);
+            let _ = p.reply.send(v);
+        }
+    }
+
+    /// Rechaza el pedido que muestra el cuadro: no tiene ningún efecto.
+    pub fn reject_current(&mut self) {
+        if let Some(p) = self.approvals.take_current() {
+            let _ = p.reply.send(proto::err("rechazado"));
+        }
+    }
+
+    /// Aprueba solo los primeros `n` pedidos: los que el cuadro mostraba en
+    /// "Permitir los N". Lo que llegó después sigue esperando.
+    pub fn approve_all(&mut self, ctx: &egui::Context, n: usize) {
+        for p in self.approvals.take_front(n) {
+            let v = self.execute_control(p.req, ctx);
+            let _ = p.reply.send(v);
+        }
+    }
+
+    /// Ejecuta un pedido ya aprobado (o que no necesita aprobación). Vuelve a
+    /// validar: entre el pedido y la aprobación la pestaña pudo cerrarse.
+    fn execute_control(&mut self, req: Request, ctx: &egui::Context) -> Value {
+        if let Err(e) = self.check_control(&req) {
+            return proto::err(&e);
+        }
+        match req {
+            Request::Tab { cwd, run, title, workspace, focus } => {
+                let cwd = match proto::canonical_dir(&cwd) {
+                    Ok(c) => c,
+                    Err(e) => return proto::err(&e),
+                };
+                let id = self.spawn_tab(ctx, PathBuf::from(&cwd), focus);
+                let Some(ti) = self.tab_index(id) else { return proto::err("No se pudo crear la pestaña") };
+                self.tabs[ti].custom_title = title.filter(|t| !t.trim().is_empty());
+                if let Some(name) = workspace.filter(|n| !n.trim().is_empty()) {
+                    let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+                    self.workspaces = crate::workspaces::attach_named(
+                        &ids,
+                        &self.workspaces,
+                        &mut self.pending_workspaces,
+                        &name,
+                        id,
+                    );
+                    if focus {
+                        self.focus_tab_id(id);
+                    }
+                }
+                if let Some(cmd) = run {
+                    let pid = self.tabs[ti].focused;
+                    self.record_history(pid, &cmd);
+                    if let Some(p) = self.panes.get_mut(&pid) {
+                        p.run(&cmd);
+                    }
+                }
+                self.dirty = true;
+                proto::ok(json!({ "tab": id }))
+            }
+            Request::Run { tab, command } => {
+                let Some(ti) = self.tab_index(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
+                let pid = self.tabs[ti].focused;
+                self.record_history(pid, &command);
+                if let Some(p) = self.panes.get_mut(&pid) {
+                    p.run(&command);
+                }
+                self.dirty = true;
+                proto::ok(json!({}))
+            }
+            Request::List => {
+                let tabs: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let pane = self.panes.get(&t.focused);
+                        let workspace = self.tab_workspace_name(t.id);
+                        json!({
+                            "id": t.id,
+                            "title": self.tab_title(t),
+                            "cwd": pane.map(|p| p.cwd_string()),
+                            "workspace": workspace,
+                            "running": pane.and_then(Self::running_command),
+                            "last_exit": pane.and_then(|p| p.blocks.last()).and_then(|b| b.exit_code),
+                        })
+                    })
+                    .collect();
+                proto::ok(json!({ "tabs": tabs }))
+            }
+            Request::Read { tab, lines } => {
+                let Some(pane) = self.ctl_pane(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
+                let tail = |text: String| {
+                    let all: Vec<&str> = text.lines().collect();
+                    all[all.len().saturating_sub(lines)..].join("\n")
+                };
+                if let Some(b) = &pane.running {
+                    let output = pane
+                        .shell
+                        .as_ref()
+                        .and_then(|s| s.stream.current.as_ref())
+                        .map(|o| tail(o.plain_text()))
+                        .unwrap_or_default();
+                    proto::ok(json!({
+                        "command": b.command,
+                        "running": true,
+                        "exit": null,
+                        "output": output,
+                    }))
+                } else if let Some(b) = pane.blocks.last() {
+                    proto::ok(json!({
+                        "command": b.command,
+                        "running": false,
+                        "exit": b.exit_code,
+                        "output": tail(b.output.plain_text()),
+                    }))
+                } else {
+                    proto::ok(json!({
+                        "command": null,
+                        "running": false,
+                        "exit": null,
+                        "output": "",
+                    }))
+                }
+            }
+            Request::Close { tab } => {
+                let Some(index) = self.tab_index(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
+                // `close_tab` mueve `active`: lo restauramos por id para no
+                // sacar al usuario de su pestaña.
+                let active_id = self.tabs.get(self.active).map(|t| t.id);
+                let focus_input = self.focus_input;
+                self.close_tab(index, ctx);
+                self.pending_workspaces.retain(|_, v| *v != tab);
+                if let Some(i) = active_id.and_then(|id| self.tab_index(id)) {
+                    self.active = i;
+                    self.focus_input = focus_input;
+                }
+                self.dirty = true;
+                proto::ok(json!({}))
+            }
+        }
+    }
+
+    /// Al salir: borra el archivo de control y contesta "sin respuesta" a
+    /// todo lo pendiente (cola de aprobación y pedidos aún sin leer).
+    fn shutdown_control(&mut self) {
+        if let Some(c) = self.control.take() {
+            c.shutdown();
+            while let Ok(i) = c.rx.try_recv() {
+                let _ = i.reply.send(proto::err("sin respuesta"));
+            }
+        }
+        for p in self.approvals.take_all() {
+            let _ = p.reply.send(proto::err("sin respuesta"));
+        }
     }
 
     fn focus_direction(&mut self, dx: f32, dy: f32) {
@@ -1667,6 +2149,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_all(ctx);
+        self.handle_control(ctx);
         for p in self.panes.values_mut() {
             if p.poll_git(ctx) {
                 self.dirty = true;
@@ -1690,6 +2173,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
+        // Con un pedido de control remoto en espera, el teclado es del cuadro
+        // de confirmación: se toma antes que los atajos y los paneles.
+        crate::approval_ui::capture_keys(self, &ctx);
         // La barra superior todavía asigna el overlay antiguo: lo redirigimos
         // a la pestaña de configuración sin tocar titlebar.rs.
         let pending = match &self.overlay {
@@ -1720,6 +2206,7 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_all(&ctx);
+            self.shutdown_control();
         }
         if self.overlay == Overlay::None
             || matches!(
@@ -1782,9 +2269,11 @@ impl eframe::App for App {
         let enabled = self.settings.check_updates;
         self.updates.tick(&ctx, enabled);
         crate::updates::toast(self, &ctx);
+        crate::approval_ui::show(self, &ctx);
     }
 
     fn on_exit(&mut self) {
+        self.shutdown_control();
         // The session is saved on close_requested (with the window's size);
         // this catches quitting through the OS.
         if self.dirty || self.history_dirty {

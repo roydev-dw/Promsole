@@ -118,6 +118,44 @@ pub fn group(
     out
 }
 
+/// Agrupa `new_id` en el workspace llamado `name` (flujo de `promsole ctl`).
+///
+/// - Si ya existe un workspace con ese nombre, agrega la pestaña al final sin
+///   cambiar la pestaña activa.
+/// - Si no, y hay una pestaña pendiente con ese nombre que sigue abierta y
+///   suelta, crea el workspace `[pendiente, new_id]` y lo nombra.
+/// - Si no, deja `new_id` en espera en `pending` (un workspace necesita >= 2).
+pub fn attach_named(
+    tab_ids: &[u64],
+    workspaces: &[Workspace],
+    pending: &mut std::collections::HashMap<String, u64>,
+    name: &str,
+    new_id: u64,
+) -> Vec<Workspace> {
+    if let Some(wi) = workspaces.iter().position(|w| w.name == name) {
+        let mut out = workspaces.to_vec();
+        if !out[wi].tabs.contains(&new_id) {
+            out[wi].tabs.push(new_id);
+        }
+        return out;
+    }
+    if let Some(&first) = pending.get(name) {
+        if first != new_id
+            && tab_ids.contains(&first)
+            && find_workspace(workspaces, first).is_none()
+        {
+            let mut out = group(tab_ids, workspaces, new_id, first);
+            if let Some(wi) = find_workspace(&out, new_id) {
+                out[wi].name = name.to_string();
+                pending.remove(name);
+                return out;
+            }
+        }
+    }
+    pending.insert(name.to_string(), new_id);
+    workspaces.to_vec()
+}
+
 /// Mueve una pestaña al workspace `to` (`None` = la saca y queda suelta).
 pub fn move_to_workspace(
     workspaces: &[Workspace],
@@ -265,6 +303,7 @@ pub fn from_saved(saved: &[SavedWorkspace], tab_ids: &[u64]) -> Vec<Workspace> {
 mod tests {
     use super::*;
     use crate::model::Workspace;
+    use std::collections::HashMap;
 
     fn ws(id: u64, tabs: &[u64]) -> Workspace {
         Workspace { id, name: format!("Espacio {id}"), color: None, tabs: tabs.to_vec(), active: 0 }
@@ -404,5 +443,36 @@ mod tests {
         let items = sidebar_items(&[1, 2], &[ws(1, &[2])]);
         assert_eq!(items[1].workspace, Some(0));
         assert_eq!(items[1].tab_ids, vec![2]);
+    }
+
+    #[test]
+    fn attach_named_first_tab_waits_second_creates() {
+        let mut p = HashMap::new();
+        let w = attach_named(&[1, 2, 3], &[], &mut p, "nav", 2);
+        assert!(w.is_empty());
+        assert_eq!(p.get("nav"), Some(&2));
+        let w = attach_named(&[1, 2, 3], &w, &mut p, "nav", 3);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].name, "nav");
+        assert_eq!(w[0].tabs, vec![2, 3]);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn attach_named_existing_appends_without_activating() {
+        let mut base = ws(1, &[5, 6]);
+        base.name = "nav".into();
+        base.active = 0;
+        let w = attach_named(&[5, 6, 7], &[base], &mut HashMap::new(), "nav", 7);
+        assert_eq!(w[0].tabs, vec![5, 6, 7]);
+        assert_eq!(w[0].active, 0);
+    }
+
+    #[test]
+    fn attach_named_pending_tab_closed_starts_over() {
+        let mut p = HashMap::from([("nav".to_string(), 9)]);
+        let w = attach_named(&[1, 2], &[], &mut p, "nav", 2);
+        assert!(w.is_empty());
+        assert_eq!(p.get("nav"), Some(&2));
     }
 }
