@@ -218,7 +218,8 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                                 ui.scroll_to_rect(rr, None);
                             }
                             if !act.keys.is_empty() {
-                                let kw = ui.painter().layout_no_wrap(act.keys.to_string(), a.ui_font(-1.0), th.faint()).size().x;
+                                let keys = crate::widgets::shortcut_label(act.keys);
+                                let kw = ui.painter().layout_no_wrap(keys.to_string(), a.ui_font(-1.0), th.faint()).size().x;
                                 let max_text = rr.width() - kw - 24.0;
                                 let shown = if ui.painter().layout_no_wrap(act.name.to_string(), a.ui_font(0.0), th.foreground).size().x > max_text {
                                     crate::widgets::truncate_left(ui.painter(), act.name, a.ui_font(0.0), th.foreground, max_text)
@@ -227,7 +228,7 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                                 ui.painter().text(
                                     rr.right_center() - vec2(10.0, 0.0),
                                     Align2::RIGHT_CENTER,
-                                    act.keys,
+                                    &keys,
                                     a.ui_font(-1.0),
                                     th.faint(),
                                 );

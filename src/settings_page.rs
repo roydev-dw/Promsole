@@ -664,14 +664,14 @@ fn keyboard(ui: &mut Ui, app: &App, th: &Theme) {
     egui::Grid::new("settings_keys").num_columns(2).spacing(vec2(40.0, 6.0)).striped(true).show(ui, |ui| {
         for a in ACTIONS.iter().filter(|a| !a.keys.is_empty()) {
             ui.label(RichText::new(a.name).font(inter(app, 0.0)));
-            ui.label(RichText::new(a.keys).font(app.ui_font(0.0)).color(th.foreground));
+            ui.label(RichText::new(widgets::shortcut_label(a.keys).as_ref()).font(app.ui_font(0.0)).color(th.foreground));
             ui.end_row();
         }
         ui.label(RichText::new("Paleta de comandos").font(inter(app, 0.0)));
-        ui.label(RichText::new("⌘P").font(app.ui_font(0.0)).color(th.foreground));
+        ui.label(RichText::new(widgets::shortcut_label("⌘P").as_ref()).font(app.ui_font(0.0)).color(th.foreground));
         ui.end_row();
         ui.label(RichText::new("Activar pestaña 1…8 / última pestaña").font(inter(app, 0.0)));
-        ui.label(RichText::new("⌘1…⌘8 / ⌘9").font(app.ui_font(0.0)).color(th.foreground));
+        ui.label(RichText::new(widgets::shortcut_label("⌘1…⌘8 / ⌘9").as_ref()).font(app.ui_font(0.0)).color(th.foreground));
         ui.end_row();
         ui.label(RichText::new("Aceptar autocompletado").font(inter(app, 0.0)));
         ui.label(RichText::new("→").font(app.ui_font(0.0)).color(th.foreground));
@@ -680,7 +680,7 @@ fn keyboard(ui: &mut Ui, app: &App, th: &Theme) {
         ui.label(RichText::new("↑").font(app.ui_font(0.0)).color(th.foreground));
         ui.end_row();
         ui.label(RichText::new("Nueva línea en la entrada").font(inter(app, 0.0)));
-        ui.label(RichText::new("⇧Enter").font(app.ui_font(0.0)).color(th.foreground));
+        ui.label(RichText::new(widgets::shortcut_label("⇧Enter").as_ref()).font(app.ui_font(0.0)).color(th.foreground));
         ui.end_row();
     });
 }

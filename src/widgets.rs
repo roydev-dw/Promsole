@@ -2,10 +2,63 @@
 //! (flotantes, statusline tipo lualine, filas CursorLine) y utilidades de
 //! dibujo. Todas las primitivas derivan sus colores del `Theme` de la app.
 
+use std::borrow::Cow;
+
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 
 use crate::app::App;
 use crate::theme::{self, Theme};
+
+/// Tecla modifiers en el sistema actual: símbolos en macOS, texto en los demás.
+pub fn cmd_key() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }
+}
+
+pub fn alt_key() -> &'static str {
+    if cfg!(target_os = "macos") { "⌥" } else { "Alt+" }
+}
+
+pub fn shift_key() -> &'static str {
+    if cfg!(target_os = "macos") { "⇧" } else { "Shift+" }
+}
+
+/// Adapta un atajo escrito con los símbolos de macOS al sistema actual.
+/// En macOS devuelve el texto original sin asignar; en los demás traduce los
+/// modificadores a `Ctrl+` / `Alt+` / `Shift+`, evitando `++` duplicados.
+pub fn shortcut_label(s: &str) -> Cow<'_, str> {
+    shortcut_label_with(s, cfg!(target_os = "macos"))
+}
+
+/// Versión pura (sin depender del SO de compilación) para poder probarla
+/// tanto con `mac = true` como con `mac = false`.
+fn shortcut_label_with(s: &str, mac: bool) -> Cow<'_, str> {
+    if mac || !s.chars().any(|c| matches!(c, '⌘' | '⌥' | '⇧' | '⌃')) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut plus = false; // el último carácter escrito fue un '+' final de modificador
+    for ch in s.chars() {
+        let modifier = match ch {
+            '⌘' | '⌃' => Some("Ctrl+"),
+            '⌥' => Some("Alt+"),
+            '⇧' => Some("Shift+"),
+            _ => None,
+        };
+        if let Some(name) = modifier {
+            out.push_str(name);
+            plus = true;
+        } else if ch == '+' {
+            if !plus {
+                out.push('+');
+            }
+            plus = true;
+        } else {
+            out.push(ch);
+            plus = false;
+        }
+    }
+    Cow::Owned(out)
+}
 
 /// Área clickeable de la × de cierre (pestañas y paneles divididos).
 pub const CLOSE_SIZE: f32 = 22.0;
@@ -628,5 +681,40 @@ mod tests {
         }
         assert_eq!(Sep::Pill, Sep::Pill);
         assert_ne!(Sep::Pill, Sep::None);
+    }
+
+    #[test]
+    fn atajos_con_modificadores_de_mac_y_de_otros_sistemas() {
+        // En macOS los textos dibujados no se tocan.
+        for s in ["⌘P", "⌘⇧]", "⌘⌥⇧C", "⌃R", "⇧Enter", "Nueva pestaña (⌘T)"] {
+            assert_eq!(shortcut_label_with(s, true), s, "mac: {s}");
+        }
+
+        // Fuera de macOS cada símbolo se convierte en su nombre de tecla.
+        let casos = [
+            ("⌘P", "Ctrl+P"),
+            ("⌘⇧]", "Ctrl+Shift+]"),
+            ("⌘⌥⇧C", "Ctrl+Alt+Shift+C"),
+            ("⌃⇧←", "Ctrl+Shift+←"),
+            ("⌃R", "Ctrl+R"),
+            ("⇧Enter", "Shift+Enter"),
+            ("⌘1…⌘8 / ⌘9", "Ctrl+1…Ctrl+8 / Ctrl+9"),
+            ("Nueva pestaña (⌘T)", "Nueva pestaña (Ctrl+T)"),
+            ("⌘+", "Ctrl+"), // sin '++' duplicado
+        ];
+        for (s, esperado) in casos {
+            assert_eq!(&*shortcut_label_with(s, false), esperado, "no mac: {s}");
+        }
+
+        // Sin modificadores, ni siquiera se asigna un String nuevo.
+        assert!(matches!(shortcut_label_with("Esc cancelar", false), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn nombres_de_teclas_segun_el_sistema() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(cmd_key(), if mac { "⌘" } else { "Ctrl+" });
+        assert_eq!(alt_key(), if mac { "⌥" } else { "Alt+" });
+        assert_eq!(shift_key(), if mac { "⇧" } else { "Shift+" });
     }
 }

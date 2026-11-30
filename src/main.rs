@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(deprecated, dead_code)]
 //! Promsole: a block-based terminal with tabs and split panes that
 //! keeps its tabs and command history when it's closed.
@@ -103,6 +104,11 @@ fn main() -> eframe::Result<()> {
             .with_titlebar_shown(false)
             .with_title_shown(false);
     }
+    // En Windows/Linux conservamos la barra de título nativa del sistema.
+    #[cfg(not(target_os = "macos"))]
+    {
+        viewport = viewport.with_decorations(true);
+    }
     if screenshot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
@@ -111,6 +117,7 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {

@@ -11,6 +11,13 @@ use crate::widgets;
 const HEIGHT: f32 = 30.0;
 const ICON: f32 = 22.0;
 
+/// Holgura fija a la izquierda: en macOS deja sitio a los semáforos;
+/// en Windows/Linux no los hay y basta el margen normal.
+#[cfg(target_os = "macos")]
+const LEFT_GUTTER: f32 = 78.0;
+#[cfg(not(target_os = "macos"))]
+const LEFT_GUTTER: f32 = 12.0;
+
 /// Icono plano: muted en reposo, foreground en hover; sin fondo redondeado.
 fn icon_button(
     ui: &mut egui::Ui,
@@ -77,8 +84,8 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 
-    // Holgura para los semáforos en macOS.
-    let left = if cfg!(target_os = "macos") { 78.0 } else { 10.0 };
+    // Holgura para los semáforos en macOS (en los demás sistemas, margen normal).
+    let left = LEFT_GUTTER;
     let cy = bar.center().y;
     let rect_icon = |x: f32| Rect::from_center_size(pos2(x, cy), vec2(ICON, ICON));
 
@@ -86,11 +93,11 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     let settings_btn = rect_icon(bar.left() + left + ICON + 6.0 + ICON / 2.0);
     let toggle = icon_button(
         ui, &th, Id::new("title_toggle_sidebar"), sidebar_btn,
-        "Mostrar/ocultar pestañas (⌘⇧B)", draw_tabs_icon,
+        &widgets::shortcut_label("Mostrar/ocultar pestañas (⌘⇧B)"), draw_tabs_icon,
     );
     let settings = icon_button(
         ui, &th, Id::new("title_settings"), settings_btn,
-        "Configuración (⌘,)", icons::wrench,
+        &widgets::shortcut_label("Configuración (⌘,)"), icons::wrench,
     );
 
     // Buscador tipo cmdline: rect de borde 1 px, sin relleno ni sombra.
@@ -116,7 +123,7 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     p.text(
         pos2(shortcut_x, cy),
         Align2::RIGHT_CENTER,
-        "⌘P",
+        &widgets::shortcut_label("⌘P"),
         font.clone(),
         th.muted(),
     );
@@ -125,7 +132,7 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
 
     // Lado derecho: nueva pestaña y avatar en texto, estilo Neovim.
     let plus = rect_icon(bar.right() - 52.0);
-    let new_tab = icon_button(ui, &th, Id::new("title_new_tab"), plus, "Nueva pestaña (⌘T)", icons::plus);
+    let new_tab = icon_button(ui, &th, Id::new("title_new_tab"), plus, &widgets::shortcut_label("Nueva pestaña (⌘T)"), icons::plus);
 
     let avatar = Rect::from_center_size(pos2(bar.right() - 22.0, cy), vec2(36.0, HEIGHT));
     let avatar_resp = ui.interact(avatar, Id::new("title_avatar"), Sense::click()).on_hover_text(&app.user_name);
