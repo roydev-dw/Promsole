@@ -300,6 +300,9 @@ pub struct App {
     /// Borde inferior del área de bloques del panel enfocado (sobre el separador del input).
     pub blocks_bottom: Option<f32>,
     pub cursor_to_end: bool,
+    /// Pasada de egui en la que ya se pegaron archivos soltados: con la
+    /// ventana oculta, `logic` ve otra vez la entrada del último cuadro.
+    last_drop_pass: u64,
     /// Rectángulos de los chips del panel enfocado, para anclar los popups.
     pub chip_anchors: HashMap<PickerKind, egui::Rect>,
     /// Rect del popup abierto (para cerrar al hacer click fuera).
@@ -406,6 +409,7 @@ impl App {
             input_anchor: None,
             blocks_bottom: None,
             cursor_to_end: false,
+            last_drop_pass: u64::MAX,
             chip_anchors: HashMap::new(),
             picker_rect: None,
             picker_opened_frame: 0,
@@ -510,6 +514,38 @@ impl App {
         self.sidebar_visible = !self.sidebar_visible;
         self.settings.sidebar_visible = self.sidebar_visible;
         self.save_settings();
+    }
+
+    /// Archivos soltados sobre la ventana: sus rutas, escapadas para el
+    /// shell, van al panel enfocado. Si corre un programa (nvim, claude…) le
+    /// llegan como un pegado, con bracketed paste si lo pidió; si no, se
+    /// agregan al prompt. Mientras haya un pedido de control remoto en espera
+    /// no se pega nada.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let pass = ctx.cumulative_pass_nr();
+        if paths.is_empty() || !self.approvals.is_empty() || pass == self.last_drop_pass {
+            return;
+        }
+        self.last_drop_pass = pass;
+        let text = dropped_paths_text(&paths);
+        let Some(pane) = self.focused_pane() else { return };
+        if pane.is_running() || pane.in_alt_screen() {
+            // El panel reenvía este pegado al programa aunque la ventana no
+            // tenga el foco (se suelta desde Finder sin activarla).
+            ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+        } else {
+            // En el prompt la ruta va al final de lo escrito: el editor puede
+            // no tener el foco de egui en este cuadro y perdería el pegado.
+            if !pane.input.is_empty() && !pane.input.ends_with(char::is_whitespace) {
+                pane.input.push(' ');
+            }
+            pane.input.push_str(&text);
+            self.cursor_to_end = true;
+            self.focus_input = true;
+        }
+        ctx.request_repaint();
     }
 
     pub fn overlay_allows_input_focus(&self) -> bool {
@@ -2168,6 +2204,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_all(ctx);
         self.handle_control(ctx);
+        self.handle_dropped_files(ctx);
         for p in self.panes.values_mut() {
             if p.poll_git(ctx) {
                 self.dirty = true;
@@ -2301,6 +2338,7 @@ impl eframe::App for App {
             self.restart_now(&ctx);
         }
         crate::approval_ui::show(self, &ctx);
+        drop_hint(&self.theme, &ctx);
     }
 
     fn on_exit(&mut self) {
@@ -2342,5 +2380,83 @@ pub fn short_path(p: &str) -> String {
         format!("~{}", &p[home.len()..])
     } else {
         p.to_string()
+    }
+}
+
+/// Rutas soltadas, escapadas para el shell y separadas por espacios, con un
+/// espacio al final (como Terminal o iTerm) para seguir escribiendo.
+pub fn dropped_paths_text(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for p in paths {
+        out.push_str(&quote_path(&p.to_string_lossy()));
+        out.push(' ');
+    }
+    out
+}
+
+/// Escapa una ruta para el shell. En Unix, con barras invertidas (legible:
+/// `Gustavo\ Pezzini`); si tiene caracteres de control, entre comillas
+/// simples. En Windows, entre comillas dobles si hace falta.
+fn quote_path(path: &str) -> String {
+    if cfg!(windows) {
+        return if path.chars().any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~%$@#".contains(c)) {
+            format!("\"{path}\"")
+        } else {
+            path.to_string()
+        };
+    }
+    if path.chars().any(char::is_control) {
+        return format!("'{}'", path.replace('\'', "'\\''"));
+    }
+    let mut out = String::with_capacity(path.len());
+    for (i, c) in path.chars().enumerate() {
+        let safe = c.is_alphanumeric() || "/._-+,:@%=".contains(c) || (c == '~' && i > 0);
+        if !safe {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Aviso mientras se arrastran archivos sobre la ventana.
+fn drop_hint(th: &Theme, ctx: &egui::Context) {
+    if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    let rect = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("drop_hint")));
+    painter.rect_filled(rect, 0.0, th.surface().gamma_multiply(0.75));
+    painter.rect_stroke(
+        rect.shrink(6.0),
+        8.0,
+        egui::Stroke::new(2.0, th.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Suelta para pegar la ruta",
+        egui::FontId::proportional(18.0),
+        th.foreground,
+    );
+}
+
+#[cfg(all(test, unix))]
+mod tests_drop {
+    use super::dropped_paths_text;
+    use std::path::PathBuf;
+
+    #[test]
+    fn rutas_soltadas_escapadas() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(dropped_paths_text(&[p("/tmp/a.txt")]), "/tmp/a.txt ");
+        assert_eq!(
+            dropped_paths_text(&[p("/Users/yo/Gustavo Pezzini/CV Gómez.pdf"), p("/tmp/b")]),
+            "/Users/yo/Gustavo\\ Pezzini/CV\\ Gómez.pdf /tmp/b "
+        );
+        assert_eq!(dropped_paths_text(&[p("/tmp/it's (1)&$x")]), "/tmp/it\\'s\\ \\(1\\)\\&\\$x ");
+        assert_eq!(dropped_paths_text(&[p("/tmp/~a~")]), "/tmp/~a~ ");
+        assert_eq!(dropped_paths_text(&[p("/tmp/a\nb'c")]), "'/tmp/a\nb'\\''c' ");
     }
 }
