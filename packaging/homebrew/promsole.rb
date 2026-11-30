@@ -7,15 +7,16 @@ cask "promsole" do
   desc "Terminal moderna inspirada en Warp con estilo Neovim"
   homepage "https://github.com/roydev-dw/Promsole"
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "Promsole.app"
 
   # La app se firma de forma ad-hoc: no hay certificado de Apple, así que
   # quitamos la cuarentena para que macOS no bloquee el primer arranque.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Promsole.app"]
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/Promsole.app"],
+        must_succeed: false
   end
 
   zap trash: [
