@@ -1032,7 +1032,14 @@ fn keyboard(ui: &mut Ui, app: &App, th: &Theme) {
         });
 }
 
-fn privacy(ui: &mut Ui, app: &App, th: &Theme, clear_history: &mut bool) {
+fn privacy(
+    ui: &mut Ui,
+    app: &App,
+    th: &Theme,
+    s: &mut Settings,
+    clear_history: &mut bool,
+    check_now: &mut bool,
+) {
     ui.label(
         RichText::new("Promsole no envía datos a ningún servidor. Tu historial, pestañas y configuración se guardan sólo en este equipo.")
             .color(th.muted())
@@ -1049,6 +1056,32 @@ fn privacy(ui: &mut Ui, app: &App, th: &Theme, clear_history: &mut bool) {
             Id::new("privacy_clear_history"),
         ) {
             *clear_history = true;
+        }
+    });
+    section_heading(ui, th, "Actualizaciones");
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Buscar actualizaciones",
+        "Consulta una vez al día en GitHub si hay una versión nueva. No se envía ningún dato tuyo.",
+        |ui| switch(ui, th, &mut s.check_updates, Id::new("set_check_updates")),
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if settings_button(
+            ui,
+            th,
+            inter(app, 0.0),
+            "Buscar ahora",
+            th.foreground,
+            Id::new("check_updates_now"),
+        ) {
+            *check_now = true;
+        }
+        if let Some(msg) = &app.updates.status {
+            ui.add_space(8.0);
+            ui.label(RichText::new(msg).font(inter(app, -1.0)).color(th.muted()));
         }
     });
 }
@@ -1080,6 +1113,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         .unwrap_or_else(|| app.debug_theme_filter.unwrap_or(ThemeFilter::Todos));
     let mut theme_pick: Option<String> = None;
     let mut clear_history = false;
+    let mut check_now = false;
 
     // ------------------------------------------------------ título centrado
     let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
@@ -1147,7 +1181,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                 ),
                 SettingsPage::Features => features(ui, app, &th, &mut s, &mut clear_history),
                 SettingsPage::Keyboard => keyboard(ui, app, &th),
-                SettingsPage::Privacy => privacy(ui, app, &th, &mut clear_history),
+                SettingsPage::Privacy => privacy(ui, app, &th, &mut s, &mut clear_history, &mut check_now),
                 SettingsPage::About => about(ui, app, &th),
                 }
             });
@@ -1181,6 +1215,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.separate_prompts != app.settings.separate_prompts
         || s.close_on_exit != app.settings.close_on_exit
         || s.import_shell_history != app.settings.import_shell_history
+        || s.check_updates != app.settings.check_updates
         || s.initials != app.settings.initials;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {
@@ -1195,6 +1230,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     if let Some(t) = theme_pick {
         app.set_theme(&t, &ctx);
+    }
+    if check_now {
+        app.updates.check_now(&ctx);
     }
     if clear_history {
         app.do_action(Action::ClearHistory, &ctx);

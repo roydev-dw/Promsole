@@ -307,6 +307,10 @@ pub struct App {
     /// Depuración: filtro de temas inicial en Configuración.
     pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
+    /// Estado del aviso de nuevas versiones.
+    pub updates: crate::updates::State,
+    /// Rect del área principal en el último cuadro (ancla del aviso).
+    pub main_rect: egui::Rect,
 }
 
 /// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
@@ -322,6 +326,7 @@ impl App {
     ) -> Self {
         // A check's screenshot never overwrites the person's saved session.
         let readonly = screenshot.is_some() && std::env::var("TS_DATA_DIR").is_err();
+        let screenshot_on = screenshot.is_some();
         let settings: Settings = load_json(&settings_path());
         let mut history: History = load_json(&history_path());
         let history_dirty = if settings.import_shell_history && !history.imported_shell_history {
@@ -390,6 +395,8 @@ impl App {
             debug_new_menu: false,
             debug_theme_filter: None,
             frames: 0,
+            updates: crate::updates::State::load(screenshot_on, !readonly),
+            main_rect: egui::Rect::NOTHING,
         };
         app.apply_style(&cc.egui_ctx);
         let session: SavedSession = load_json(&session_path());
@@ -411,6 +418,22 @@ impl App {
             }
         }
         app
+    }
+
+    /// «Actualizar» del aviso: corre el comando según el método de instalación
+    /// en una pestaña nueva, o abre la página de la release.
+    pub fn start_update(&mut self, ctx: &egui::Context) {
+        let Some(rel) = self.updates.visible().cloned() else { return };
+        match crate::updates::detect_method().command() {
+            Some(cmd) => {
+                self.new_tab(ctx, None);
+                if let Some(p) = self.focused_pane() {
+                    p.queued.push_back(cmd.to_string());
+                }
+                self.updates.update_started = true;
+            }
+            None => crate::updates::open_url(&rel.url),
+        }
     }
 
     pub fn mark_dirty(&mut self) {
@@ -1724,6 +1747,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(self.theme.background))
             .show(ui, |ui| {
                 let full = ui.max_rect();
+                self.main_rect = full;
                 // La fila de pestañas vive DENTRO del área principal: empieza a la
                 // derecha de la barra lateral y reduce la altura de los paneles.
                 let strip_h = if self.workspace_of_active().is_some() && !self.settings_selected {
@@ -1752,6 +1776,9 @@ impl eframe::App for App {
                 }
             });
         crate::overlays::show(self, &ctx);
+        let enabled = self.settings.check_updates;
+        self.updates.tick(&ctx, enabled);
+        crate::updates::toast(self, &ctx);
     }
 
     fn on_exit(&mut self) {

@@ -834,6 +834,13 @@ pub struct Settings {
     /// Usar el historial de zsh/bash (sugerencias, búsqueda, contador).
     #[serde(default = "default_import_shell_history")]
     pub import_shell_history: bool,
+    /// Consultar una vez al día si hay una versión nueva.
+    #[serde(default = "default_check_updates")]
+    pub check_updates: bool,
+}
+
+fn default_check_updates() -> bool {
+    true
 }
 
 fn default_import_shell_history() -> bool {
@@ -890,6 +897,7 @@ impl Default for Settings {
             close_on_exit: true,
             initials: None,
             import_shell_history: true,
+            check_updates: true,
         }
     }
 }

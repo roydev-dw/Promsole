@@ -22,6 +22,7 @@ mod tabstrip;
 mod term;
 mod theme;
 mod titlebar;
+mod updates;
 mod widgets;
 mod workspaces;
 
@@ -89,6 +90,14 @@ fn main() -> eframe::Result<()> {
             "claros" => Some(settings_page::ThemeFilter::Claros),
             _ => None,
         });
+
+    // Modo de depuración: simula que hay una versión nueva (sin red).
+    let fake_update = args
+        .iter()
+        .position(|a| a == "--fake-update")
+        .and_then(|i| args.get(i + 1))
+        .filter(|v| updates::parse_version(v).is_some())
+        .cloned();
 
     let mut run_cmds = Vec::new();
     let mut i = 0;
@@ -160,6 +169,9 @@ fn main() -> eframe::Result<()> {
             }
             app.debug_new_menu = open_new_menu;
             app.debug_theme_filter = theme_filter;
+            if let Some(v) = fake_update {
+                app.updates.set_fake(v);
+            }
             if let Some(page) = open_settings {
                 app.open_settings(page);
             }
