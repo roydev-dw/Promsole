@@ -77,6 +77,7 @@ cargo test
 - `--open-picker node|dir|branch`: abre ese selector automáticamente después de unos 60 cuadros (con `--screenshot` se ve el popup en la imagen).
 - `--open-settings cuenta|apariencia|funciones|atajos|privacidad|acerca`: abre Configuración directamente en esa sección. Ejemplo: `TS_DATA_DIR=/tmp/tsf ./target/release/promsole --screenshot /tmp/tsf/cuenta.png --open-settings cuenta`.
 - `--settings-scroll N` (o `TS_SETTINGS_SCROLL=N`): fija el desplazamiento vertical inicial, en píxeles, del ScrollArea de Configuración (sólo en el primer cuadro). Ejemplo: `TS_DATA_DIR=/tmp/st ./target/release/promsole --open-settings apariencia --settings-scroll 2000 --screenshot /tmp/st/texto.png`.
+- `--theme-filter oscuros|claros`: fija el filtro inicial de temas en Configuración > Apariencia. Ejemplo: `TS_DATA_DIR=/tmp/st ./target/release/promsole --open-settings apariencia --theme-filter claros --screenshot /tmp/st/claros.png`.
 - `--split`: divide la pestaña inicial hacia la derecha al arrancar (útil con `--screenshot`).
 - `--demo-workspace`: crea 3 pestañas y agrupa las 2 últimas en un workspace «Espacio 1» activo. Ejemplo: `TS_DATA_DIR=/tmp/wsdemo ./target/release/promsole --demo-workspace --screenshot /tmp/wsdemo/ws.png`. Si ya hay workspaces guardados en esa carpeta de datos, no los duplica.
 - `--demo-workspace-single`: crea 2 pestañas y deja la última sola en un workspace «Espacio 1» activo (un workspace puede tener una sola pestaña). Ejemplo: `TS_DATA_DIR=/tmp/wsone ./target/release/promsole --demo-workspace-single --screenshot /tmp/wsone/ws.png`.

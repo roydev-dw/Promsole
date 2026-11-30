@@ -19,6 +19,9 @@ use crate::widgets;
 const TEXT_X: f32 = widgets::FLOAT_TEXT_X;
 /// Centro de la columna del icono, medido desde el borde de la caja.
 const ICON_CX: f32 = widgets::FLOAT_ICON_CX;
+/// Espacio que el texto de una fila deja libre a la derecha: el texto nunca
+/// queda bajo la barra de scroll.
+const ROW_BAR_GAP: f32 = 16.0;
 const MAX_ROWS_VISIBLE: usize = 10;
 const MAX_POPUP_H: f32 = 400.0;
 
@@ -799,7 +802,7 @@ fn row_icon(p: &egui::Painter, app: &App, y: f32, left: f32, kind: RowIcon, acti
     }
 }
 
-/// Pinta el texto de una fila recortado por la derecha (8 px antes del borde /
+/// Pinta el texto de una fila recortado por la derecha (`ROW_BAR_GAP` antes del borde /
 /// de la barra de scroll) y devuelve `true` si hubo que recortarlo, para que el
 /// llamador pueda poner un tooltip con el nombre completo. La coincidencia de
 /// la búsqueda se resalta sobre el texto visible.
@@ -811,7 +814,7 @@ fn paint_row_text(
     query: &str,
     color: egui::Color32,
 ) -> bool {
-    let max = (rect.width() - TEXT_X - 8.0).max(0.0);
+    let max = (rect.width() - TEXT_X - ROW_BAR_GAP).max(0.0);
     let shown = widgets::truncate_right(p, text, app.ui_font(0.0), color, max);
     paint_matched(p, app, rect.left() + TEXT_X, rect.center().y, &shown, query, color);
     shown != text

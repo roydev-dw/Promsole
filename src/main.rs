@@ -79,6 +79,17 @@ fn main() -> eframe::Result<()> {
         .and_then(|v| v.parse::<f32>().ok())
         .or_else(|| std::env::var("TS_SETTINGS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()));
 
+    // Modo de depuración: filtro de temas inicial (oscuros | claros).
+    let theme_filter = args
+        .iter()
+        .position(|a| a == "--theme-filter")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| match v.as_str() {
+            "oscuros" => Some(settings_page::ThemeFilter::Oscuros),
+            "claros" => Some(settings_page::ThemeFilter::Claros),
+            _ => None,
+        });
+
     let mut run_cmds = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -148,6 +159,7 @@ fn main() -> eframe::Result<()> {
                 app.demo_workspace_single(&cc.egui_ctx);
             }
             app.debug_new_menu = open_new_menu;
+            app.debug_theme_filter = theme_filter;
             if let Some(page) = open_settings {
                 app.open_settings(page);
             }

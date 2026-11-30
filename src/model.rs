@@ -630,6 +630,12 @@ impl History {
         self.entries.push(e);
     }
 
+    /// Cuántas entradas vienen del historial importado de zsh/bash: no tienen
+    /// carpeta ni código de salida, a diferencia de lo ejecutado en Promsole.
+    pub fn imported_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.cwd.is_empty() && e.exit_code.is_none()).count()
+    }
+
     /// Newest-first matches containing `query` (case-insensitive), one per
     /// command text.
     pub fn search(&self, query: &str) -> Vec<&HistEntry> {
@@ -978,6 +984,23 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_count_separa_propios_de_importados() {
+        let mk = |cwd: &str, code: Option<i32>| HistEntry {
+            command: "ls".into(),
+            exit_code: code,
+            cwd: cwd.into(),
+            git_branch: String::new(),
+            ts: 0,
+        };
+        let mut h = History::default();
+        h.entries.push(mk("", None));
+        h.entries.push(mk("", None));
+        h.entries.push(mk("/tmp", Some(0)));
+        assert_eq!(h.imported_count(), 2);
+        assert_eq!(h.entries.len(), 3);
+    }
 
     fn entry(c: &str) -> HistEntry {
         HistEntry {

@@ -45,11 +45,14 @@ fn inter_medium(app: &App, delta: f32) -> FontId {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum ThemeFilter {
+pub enum ThemeFilter {
     Todos,
     Oscuros,
     Claros,
 }
+
+/// Espacio libre entre el contenido y la barra de scroll.
+const SCROLL_GAP: f32 = 16.0;
 
 /// El host se consulta una sola vez durante toda la sesión.
 fn host() -> String {
@@ -907,13 +910,27 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
 
     section_heading(ui, th, "Historial");
 
-    row(ui, app, th, "Comandos guardados", |ui| {
-        ui.label(
-            RichText::new(format!("{}", app.history.entries.len()))
-                .font(inter_medium(app, 0.0))
-                .color(th.foreground),
-        );
-    });
+    let total = app.history.entries.len();
+    let imported = app.history.imported_count();
+    let count_text = if imported > 0 {
+        format!("{total} ({imported} importados)")
+    } else {
+        format!("{total}")
+    };
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Comandos en el historial",
+        "Incluye los comandos importados de tu historial de zsh o bash, para sugerencias y búsqueda.",
+        |ui| {
+            ui.label(
+                RichText::new(count_text)
+                    .font(inter_medium(app, 0.0))
+                    .color(th.foreground),
+            );
+        },
+    );
     if settings_button(
         ui,
         th,
@@ -1018,9 +1035,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     let th = app.theme.clone();
     let page = app.settings_view.unwrap_or_default();
     let mut s = app.settings.clone();
-    let mut query = String::new();
-    let mut theme_query = String::new();
-    let mut theme_filter = ThemeFilter::Todos;
+    // Estado de los buscadores y del filtro: vive en la memoria de egui para
+    // que sobreviva entre cuadros (antes se recreaba en cada cuadro).
+    let mut query: String = ctx.data_mut(|d| d.get_temp(Id::new("settings_nav_query"))).unwrap_or_default();
+    let mut theme_query: String = ctx.data_mut(|d| d.get_temp(Id::new("settings_theme_query"))).unwrap_or_default();
+    let mut theme_filter: ThemeFilter = ctx
+        .data_mut(|d| d.get_temp(Id::new("settings_theme_filter")))
+        .unwrap_or_else(|| app.debug_theme_filter.unwrap_or(ThemeFilter::Todos));
     let mut theme_pick: Option<String> = None;
     let mut clear_history = false;
 
@@ -1074,7 +1095,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
             if let Some(offset) = app.settings_scroll.take() {
                 scroll_area = scroll_area.vertical_scroll_offset(offset);
             }
-            scroll_area.show(ui, |ui| match selected {
+            scroll_area.show(ui, |ui| {
+                // Margen entre el contenido y la barra de scroll.
+                ui.set_max_width((ui.available_width() - SCROLL_GAP).max(120.0));
+                match selected {
                 SettingsPage::Account => account(ui, app, &th, &mut s, content),
                 SettingsPage::Appearance => appearance(
                     ui,
@@ -1089,9 +1113,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                 SettingsPage::Keyboard => keyboard(ui, app, &th),
                 SettingsPage::Privacy => privacy(ui, app, &th, &mut clear_history),
                 SettingsPage::About => about(ui, app, &th),
+                }
             });
         },
     );
+
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::new("settings_nav_query"), query.clone());
+        d.insert_temp(Id::new("settings_theme_query"), theme_query.clone());
+        d.insert_temp(Id::new("settings_theme_filter"), theme_filter);
+    });
 
     // ------------------------------------------------------ aplicar cambios
     if selected != page {

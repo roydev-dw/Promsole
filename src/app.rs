@@ -304,6 +304,8 @@ pub struct App {
     debug_picker: Option<PickerKind>,
     /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
     pub debug_new_menu: bool,
+    /// Depuración: filtro de temas inicial en Configuración.
+    pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
 }
 
@@ -383,6 +385,7 @@ impl App {
             picker_opened_frame: 0,
             debug_picker,
             debug_new_menu: false,
+            debug_theme_filter: None,
             frames: 0,
         };
         app.apply_style(&cc.egui_ctx);
