@@ -13,7 +13,7 @@ use crate::widgets;
 use crate::workspaces::{self, Item};
 
 const ROW_H: f32 = 66.0;
-const BTN: f32 = 26.0;
+const BTN: f32 = icons::BTN;
 /// Holgura vertical dentro de la tarjeta (arriba y abajo).
 const CARD_PAD_Y: f32 = 8.0;
 /// Interlineado entre las tres líneas de texto de la tarjeta.
@@ -171,7 +171,7 @@ fn color_menu(ui: &mut egui::Ui, app: &App, th: &Theme, current: Option<usize>) 
         let names = ["Rojo", "Verde", "Amarillo", "Azul", "Magenta", "Cian", "Sin color"];
         let choices: Vec<Option<usize>> = (1..=TAB_COLORS).map(Some).chain(std::iter::once(None)).collect();
         for (choice, name) in choices.into_iter().zip(names) {
-            let (swatch, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+            let (swatch, resp) = ui.allocate_exact_size(vec2(icons::ICON_SIZE, icons::ICON_SIZE), Sense::click());
             let center = swatch.center();
             match choice {
                 Some(c) => {
@@ -198,23 +198,6 @@ fn color_menu(ui: &mut egui::Ui, app: &App, th: &Theme, current: Option<usize>) 
     chosen
 }
 
-fn icon_button(
-    ui: &mut egui::Ui,
-    th: &Theme,
-    id: Id,
-    rect: Rect,
-    tooltip: &str,
-    draw: impl FnOnce(&egui::Painter, Rect, Color32),
-) -> bool {
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tooltip);
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 5.0, th.surface2());
-    }
-    let color = if resp.hovered() { th.foreground } else { th.muted() };
-    draw(ui.painter(), rect, color);
-    resp.clicked()
-}
-
 /// Fila de un menú flotante: icono a la izquierda, texto y atajo a la derecha.
 fn menu_row(
     ui: &mut egui::Ui,
@@ -228,23 +211,12 @@ fn menu_row(
         ui.painter().rect_filled(rect, 5.0, th.surface2());
     }
     let font = FontId::proportional(13.0);
-    icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(16.0, 16.0)), th.foreground);
+    icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)), th.foreground);
     ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), th.foreground);
     if let Some(sc) = shortcut {
         ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, sc, font, th.muted());
     }
     resp.clicked()
-}
-
-fn draw_split(p: &egui::Painter, r: Rect, color: Color32) {
-    let c = r.center();
-    let s = Stroke::new(1.5, color);
-    let left = Rect::from_center_size(pos2(c.x - 4.0, c.y), vec2(6.0, 14.0));
-    let top = Rect::from_center_size(pos2(c.x + 4.0, c.y - 4.0), vec2(6.0, 6.0));
-    let bottom = Rect::from_center_size(pos2(c.x + 4.0, c.y + 4.0), vec2(6.0, 6.0));
-    p.rect_stroke(left, 1.5, s, StrokeKind::Inside);
-    p.rect_stroke(top, 1.5, s, StrokeKind::Inside);
-    p.rect_stroke(bottom, 1.5, s, StrokeKind::Inside);
 }
 
 /// Título de la fila: personalizado > programa en pantalla/ejecución > carpeta actual.
@@ -398,7 +370,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
             let mut tab_filter = app.tab_filter.clone();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                let gap = 6.0;
+                let gap = icons::BTN_GAP;
                 ui.add_space(4.0);
                 let w = (ui.available_width() - 2.0 * BTN - 2.0 * gap).max(40.0);
                 widgets::search_field(
@@ -410,15 +382,15 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     w,
                 );
                 ui.add_space(gap);
-                let split = ui.allocate_exact_size(vec2(BTN, 26.0), Sense::hover()).0;
-                if icon_button(ui, &th, Id::new("sidebar_split"), split, "Dividir panel a la derecha", draw_split) {
+                let split = ui.allocate_exact_size(vec2(BTN, BTN), Sense::hover()).0;
+                if icons::button(ui, &th, Id::new("sidebar_split"), split, "Dividir panel a la derecha", icons::split) {
                     app.do_action(Action::SplitRight, &ctx);
                 }
                 ui.add_space(gap);
-                let plus = ui.allocate_exact_size(vec2(BTN, 26.0), Sense::hover()).0;
+                let plus = ui.allocate_exact_size(vec2(BTN, BTN), Sense::hover()).0;
                 let presp = ui.interact(plus, Id::new("sidebar_new_menu"), Sense::click());
                 if presp.hovered() || egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&presp)) {
-                    ui.painter().rect_filled(plus, 5.0, th.surface2());
+                    ui.painter().rect_filled(plus, icons::BTN_RADIUS, th.surface2());
                 }
                 let pcolor = if presp.hovered() { th.foreground } else { th.muted() };
                 icons::plus(ui.painter(), plus, pcolor);
@@ -541,7 +513,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     if is_ws {
                         icons::layers(
                             ui.painter(),
-                            Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(16.0, 16.0)),
+                            Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
                             if active { th.foreground } else { icon_color },
                         );
                     } else {
@@ -747,7 +719,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let icon_color = if active { th.foreground } else { th.muted() };
                     icons::gear(
                         ui.painter(),
-                        Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(16.0, 16.0)),
+                        Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
                         icon_color,
                     );
                     let title_color = if active || hovered { th.foreground } else { th.muted() };

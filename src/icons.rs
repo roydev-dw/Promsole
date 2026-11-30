@@ -5,10 +5,78 @@
 
 use egui::{Color32, Rect, Stroke, Vec2, pos2, vec2};
 
-const STROKE: f32 = 1.5;
+/// Trazo único de todos los iconos.
+pub const STROKE: f32 = 1.5;
+/// Caja de un icono: 16 px, con el dibujo dentro de `GLYPH` (14 px).
+pub const ICON_SIZE: f32 = 16.0;
+pub const GLYPH: f32 = 14.0;
+/// Semi-extensión de la línea central del dibujo: con el trazo (±0.75)
+/// el icono mide ~12.5 px de alto y ancho, igual para todos.
+const R: f32 = 5.5;
+/// Botón de icono: área clicable de 28x28, separación mínima y radio del hover.
+pub const BTN: f32 = 28.0;
+pub const BTN_GAP: f32 = 8.0;
+pub const BTN_RADIUS: f32 = 6.0;
 
 fn box14(r: Rect) -> Rect {
-    Rect::from_center_size(r.center(), vec2(14.0, 14.0))
+    Rect::from_center_size(r.center(), vec2(GLYPH, GLYPH))
+}
+
+/// Cuadro de 28x28 centrado en `center` para un botón de icono.
+pub fn button_rect(center: egui::Pos2) -> Rect {
+    Rect::from_center_size(center, vec2(BTN, BTN))
+}
+
+/// Botón de icono: hover con fondo redondeado del tamaño del botón; muted en
+/// reposo y foreground en hover. Devuelve `true` al hacer clic.
+pub fn button(
+    ui: &mut egui::Ui,
+    th: &crate::theme::Theme,
+    id: egui::Id,
+    rect: Rect,
+    tooltip: &str,
+    draw: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> bool {
+    let resp = ui.interact(rect, id, egui::Sense::click()).on_hover_text(tooltip);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, BTN_RADIUS, th.surface2());
+    }
+    let color = if resp.hovered() { th.foreground } else { th.muted() };
+    draw(ui.painter(), rect, color);
+    resp.clicked()
+}
+
+/// Dos paneles superpuestos: mostrar/ocultar la barra lateral.
+pub fn tabs(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    let size = vec2(10.0, 9.0);
+    let back = Rect::from_min_size(pos2(c.x - R, c.y - R), size);
+    let front = Rect::from_min_size(pos2(c.x + R - size.x, c.y + R - size.y), size);
+    p.rect_stroke(back, 1.5, s, egui::StrokeKind::Middle);
+    p.rect_filled(front, 1.5, color.gamma_multiply(0.20));
+    p.rect_stroke(front, 1.5, s, egui::StrokeKind::Middle);
+}
+
+/// Panel dividido: una columna y dos celdas apiladas.
+pub fn split(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    let left = Rect::from_center_size(pos2(c.x - 3.0, c.y), vec2(5.0, 2.0 * R));
+    let top = Rect::from_center_size(pos2(c.x + 3.0, c.y - 2.75), vec2(5.0, 5.0));
+    let bottom = Rect::from_center_size(pos2(c.x + 3.0, c.y + 2.75), vec2(5.0, 5.0));
+    for q in [left, top, bottom] {
+        p.rect_stroke(q, 1.0, s, egui::StrokeKind::Middle);
+    }
+}
+
+/// Cruz de cierre (×), misma caja y trazo que el resto.
+pub fn close(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    let d = 4.5;
+    line(p, pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d), s);
+    line(p, pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d), s);
 }
 
 fn line(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, s: Stroke) {
@@ -39,17 +107,17 @@ pub fn branch(p: &egui::Painter, r: Rect, color: Color32) {
 
 /// Carpeta, estilo contorno.
 pub fn folder(p: &egui::Painter, r: Rect, color: Color32) {
-    let b = box14(r);
+    let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let (x, y) = (b.left(), b.top());
+    let (l, rt, t, bt) = (c.x - R, c.x + R, c.y - R, c.y + R);
     let pts = [
-        pos2(x, y + 1.5),
-        pos2(x + 5.0, y + 1.5),
-        pos2(x + 7.0, y + 3.5),
-        pos2(x + 14.0, y + 3.5),
-        pos2(x + 14.0, y + 12.5),
-        pos2(x, y + 12.5),
-        pos2(x, y + 1.5),
+        pos2(l, t + 0.5),
+        pos2(l + 4.5, t + 0.5),
+        pos2(l + 6.5, t + 2.5),
+        pos2(rt, t + 2.5),
+        pos2(rt, bt),
+        pos2(l, bt),
+        pos2(l, t + 0.5),
     ];
     for w in pts.windows(2) {
         line(p, w[0], w[1], s);
@@ -58,29 +126,30 @@ pub fn folder(p: &egui::Painter, r: Rect, color: Color32) {
 
 /// Archivo: hoja con la esquina doblada.
 pub fn file(p: &egui::Painter, r: Rect, color: Color32) {
-    let b = box14(r);
+    let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let (x, y) = (b.left() + 1.0, b.top() + 1.0);
+    let (x, y) = (c.x - 4.5, c.y - R);
+    let (w, h, f) = (9.0, 2.0 * R, 3.0);
     let pts = [
         pos2(x, y),
-        pos2(x + 9.0, y),
-        pos2(x + 12.0, y + 3.0),
-        pos2(x + 12.0, y + 11.0),
-        pos2(x, y + 11.0),
+        pos2(x + w - f, y),
+        pos2(x + w, y + f),
+        pos2(x + w, y + h),
+        pos2(x, y + h),
         pos2(x, y),
     ];
-    for w in pts.windows(2) {
-        line(p, w[0], w[1], s);
+    for q in pts.windows(2) {
+        line(p, q[0], q[1], s);
     }
-    line(p, pos2(x + 9.0, y), pos2(x + 9.0, y + 3.0), s);
-    line(p, pos2(x + 9.0, y + 3.0), pos2(x + 12.0, y + 3.0), s);
+    line(p, pos2(x + w - f, y), pos2(x + w - f, y + f), s);
+    line(p, pos2(x + w - f, y + f), pos2(x + w, y + f), s);
 }
 
 /// Reloj con dos agujas.
 pub fn clock(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    p.circle_stroke(c, 5.5, s);
+    p.circle_stroke(c, R, s);
     line(p, c, pos2(c.x, c.y - 3.5), s);
     line(p, c, pos2(c.x + 3.0, c.y + 1.5), s);
 }
@@ -89,7 +158,7 @@ pub fn clock(p: &egui::Painter, r: Rect, color: Color32) {
 pub fn hexagon(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let rad = 5.5_f32;
+    let rad = R;
     let pts: Vec<egui::Pos2> = (0..6)
         .map(|i| {
             let a = std::f32::consts::TAU * i as f32 / 6.0 + std::f32::consts::FRAC_PI_6;
@@ -142,15 +211,15 @@ pub fn arrow_up(p: &egui::Painter, r: Rect, color: Color32) {
 pub fn gear(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    p.circle_stroke(c, 4.2, s);
-    p.circle_stroke(c, 1.6, s);
+    p.circle_stroke(c, 3.6, s);
+    p.circle_stroke(c, 1.5, s);
     for i in 0..8 {
         let a = std::f32::consts::TAU * i as f32 / 8.0;
         let (sin, cos) = a.sin_cos();
-        let from = pos2(c.x + cos * 4.8, c.y + sin * 4.8);
-        let to = pos2(c.x + cos * 6.3, c.y + sin * 6.3);
+        let from = pos2(c.x + cos * 4.1, c.y + sin * 4.1);
+        let to = pos2(c.x + cos * R, c.y + sin * R);
         line(p, from, to, s);
-        let cap: Vec2 = vec2(-sin, cos) * 1.5;
+        let cap: Vec2 = vec2(-sin, cos) * 1.2;
         line(p, to - cap, to + cap, s);
     }
 }
@@ -161,9 +230,9 @@ pub fn gear(p: &egui::Painter, r: Rect, color: Color32) {
 pub fn layers(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let size = vec2(10.0, 8.0);
-    let back = Rect::from_center_size(pos2(c.x - 2.0, c.y - 2.0), size);
-    let front = Rect::from_center_size(pos2(c.x + 2.0, c.y + 2.0), size);
+    let size = vec2(8.5, 7.5);
+    let back = Rect::from_center_size(pos2(c.x - 1.5, c.y - 1.5), size);
+    let front = Rect::from_center_size(pos2(c.x + 1.5, c.y + 1.5), size);
     p.rect_stroke(back, 2.0, s, egui::StrokeKind::Inside);
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48);
     p.rect_filled(front, 2.0, fill);

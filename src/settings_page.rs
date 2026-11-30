@@ -72,16 +72,6 @@ fn host() -> String {
     .clone()
 }
 
-fn initials(name: &str) -> String {
-    let out: String = name
-        .split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .flat_map(|c| c.to_uppercase().collect::<Vec<_>>())
-        .collect();
-    if out.is_empty() { "U".to_string() } else { out }
-}
-
 /// Interruptor redondeado de 34x18 px. Apagado: pista mezcla de surface y
 /// foreground con borde, perilla del foreground al 80%. Encendido: pista
 /// accent y perilla blanca.
@@ -489,7 +479,7 @@ fn account_row(
     clicked
 }
 
-fn account(ui: &mut Ui, app: &App, th: &Theme, rect: egui::Rect) {
+fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rect) {
     let _ = rect;
     let name = &app.user_name;
     let user_host = format!(
@@ -504,7 +494,7 @@ fn account(ui: &mut Ui, app: &App, th: &Theme, rect: egui::Rect) {
     ui.painter().text(
         center,
         Align2::CENTER_CENTER,
-        initials(name),
+        crate::model::display_initials(name, s.initials.as_deref()),
         semibold(15.0),
         Color32::WHITE,
     );
@@ -523,6 +513,28 @@ fn account(ui: &mut Ui, app: &App, th: &Theme, rect: egui::Rect) {
         th.muted(),
     );
     ui.add_space(24.0);
+
+    let mut custom = s.initials.clone().unwrap_or_default();
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Iniciales",
+        "Déjalo vacío para calcularlas a partir de tu nombre.",
+        |ui| {
+            let font = inter(app, 0.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut custom)
+                    .font(font)
+                    .char_limit(2)
+                    .hint_text(crate::model::name_initials(name))
+                    .desired_width(60.0)
+                    .horizontal_align(Align::Center),
+            );
+        },
+    );
+    let custom = custom.trim().to_string();
+    s.initials = if custom.is_empty() { None } else { Some(custom) };
 
     let ctx = ui.ctx().clone();
     let version = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -1063,7 +1075,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                 scroll_area = scroll_area.vertical_scroll_offset(offset);
             }
             scroll_area.show(ui, |ui| match selected {
-                SettingsPage::Account => account(ui, app, &th, content),
+                SettingsPage::Account => account(ui, app, &th, &mut s, content),
                 SettingsPage::Appearance => appearance(
                     ui,
                     app,
@@ -1100,7 +1112,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.compact_mode != app.settings.compact_mode
         || s.show_block_timestamps != app.settings.show_block_timestamps
         || s.separate_prompts != app.settings.separate_prompts
-        || s.close_on_exit != app.settings.close_on_exit;
+        || s.close_on_exit != app.settings.close_on_exit
+        || s.initials != app.settings.initials;
     if changed {
         app.settings = s;
         if changed_font || changed_adapt || changed_contrast || changed_line_height {

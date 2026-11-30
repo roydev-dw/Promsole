@@ -768,6 +768,10 @@ pub struct Settings {
     /// Cerrar el panel (o la pestaña/ventana) cuando termina el intérprete.
     #[serde(default = "default_close_on_exit")]
     pub close_on_exit: bool,
+    /// Iniciales del avatar escritas a mano (máx. 2 caracteres); si están
+    /// definidas reemplazan a las calculadas desde el nombre.
+    #[serde(default)]
+    pub initials: Option<String>,
 }
 
 /// Default font size.
@@ -818,6 +822,7 @@ impl Default for Settings {
             min_contrast: MIN_CONTRAST_DEFAULT,
             separate_prompts: true,
             close_on_exit: true,
+            initials: None,
         }
     }
 }
@@ -1307,5 +1312,81 @@ mod tests {
     #[test]
     fn resume_command_disabled_returns_none() {
         assert_eq!(resume_command("claude", false), None);
+    }
+}
+
+// ---------------------------------------------------------------- iniciales
+
+/// Partículas que no cuentan como apellido ("de la", "van", …).
+const NAME_PARTICLES: [&str; 9] = ["de", "del", "la", "las", "los", "y", "da", "van", "von"];
+
+fn upper_first(w: &str) -> String {
+    w.chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
+/// Iniciales de nombre + apellido. Nombre = 1ª palabra; apellido = la 2ª
+/// con 2 o 3 palabras, o la de posición len-2 con 4 o más (dos nombres y dos
+/// apellidos). Las partículas se pegan al apellido que las sigue y se ignoran.
+pub fn name_initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return "U".to_string();
+    };
+    // Palabras significativas: sin partículas (salvo la primera).
+    let sig: Vec<&str> = std::iter::once(*first)
+        .chain(
+            words[1..]
+                .iter()
+                .copied()
+                .filter(|w| !NAME_PARTICLES.contains(&w.to_lowercase().as_str())),
+        )
+        .collect();
+    let mut out = upper_first(first);
+    let surname = match sig.len() {
+        0 | 1 => None,
+        2 | 3 => Some(sig[1]),
+        n => Some(sig[n - 2]),
+    };
+    if let Some(w) = surname {
+        out.push_str(&upper_first(w));
+    }
+    out
+}
+
+/// Iniciales a mostrar: las definidas por el usuario o las calculadas.
+pub fn display_initials(name: &str, custom: Option<&str>) -> String {
+    match custom.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => c.chars().take(2).flat_map(char::to_uppercase).collect(),
+        None => name_initials(name),
+    }
+}
+
+#[cfg(test)]
+mod initials_tests {
+    use super::*;
+
+    #[test]
+    fn casos() {
+        assert_eq!(name_initials("Gustavo"), "G");
+        assert_eq!(name_initials("Gustavo Pezzini"), "GP");
+        assert_eq!(name_initials("Gustavo Pezzini Rojas"), "GP");
+        assert_eq!(name_initials("Gustavo Andrés Pezzini Rojas"), "GP");
+        assert_eq!(name_initials("Ana María Luisa Pérez Soto"), "AP");
+        assert_eq!(name_initials("María de los Ángeles García López"), "MG");
+        assert_eq!(name_initials("Juan de la Cruz"), "JC");
+        assert_eq!(name_initials("Ángela Ñuñez"), "ÁÑ");
+        assert_eq!(name_initials("  gustavo   pezzini "), "GP");
+        assert_eq!(name_initials(""), "U");
+    }
+
+    #[test]
+    fn personalizadas() {
+        assert_eq!(display_initials("Gustavo Pezzini", Some("xy")), "XY");
+        assert_eq!(display_initials("Gustavo Pezzini", Some("abc")), "AB");
+        assert_eq!(display_initials("Gustavo Pezzini", Some("  ")), "GP");
+        assert_eq!(display_initials("Gustavo Pezzini", None), "GP");
     }
 }

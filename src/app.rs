@@ -1698,7 +1698,7 @@ impl eframe::App for App {
         egui::Panel::top("title_bar")
             // Debe coincidir con `titlebar::HEIGHT`: si el panel reserva más
             // alto del que dibuja la barra, queda una franja del fondo debajo.
-            .exact_size(30.0)
+            .exact_size(crate::titlebar::HEIGHT)
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| crate::titlebar::title_bar(self, ui));

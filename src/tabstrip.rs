@@ -180,7 +180,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     );
     let presp = ui.interact(plus_rect, Id::new("strip_plus"), Sense::click());
     if presp.hovered() {
-        ui.painter().rect_filled(plus_rect, 4.0, th.surface2());
+        ui.painter().rect_filled(plus_rect, crate::icons::BTN_RADIUS, th.surface2());
     }
     icons::plus(
         ui.painter(),

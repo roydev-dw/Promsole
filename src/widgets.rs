@@ -61,7 +61,7 @@ fn shortcut_label_with(s: &str, mac: bool) -> Cow<'_, str> {
 }
 
 /// Área clickeable de la × de cierre (pestañas y paneles divididos).
-pub const CLOSE_SIZE: f32 = 22.0;
+pub const CLOSE_SIZE: f32 = 24.0;
 
 /// × centrada en la esquina superior derecha, a 8 px de los bordes.
 pub fn close_rect(card: Rect) -> Rect {
@@ -74,14 +74,10 @@ pub fn close_rect(card: Rect) -> Rect {
 /// Dibuja la × con dos líneas de 10 px y trazo 1.6 (sin glifo de fuente).
 pub fn paint_close(p: &egui::Painter, r: Rect, th: &Theme, hovered: bool) {
     if hovered {
-        p.rect_filled(r, 5.0, theme::mix(th.surface(), th.foreground, 0.12));
+        p.rect_filled(r, crate::icons::BTN_RADIUS, theme::mix(th.surface(), th.foreground, 0.12));
     }
     let c = if hovered { th.foreground } else { th.muted() };
-    let s = Stroke::new(1.6, c);
-    let center = r.center();
-    let d = 5.0;
-    p.line_segment([egui::pos2(center.x - d, center.y - d), egui::pos2(center.x + d, center.y + d)], s);
-    p.line_segment([egui::pos2(center.x - d, center.y + d), egui::pos2(center.x + d, center.y - d)], s);
+    crate::icons::close(p, r, c);
 }
 
 /// Alto del campo de búsqueda, compartido por barra lateral, configuración y popups.
