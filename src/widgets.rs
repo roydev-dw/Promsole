@@ -9,6 +9,43 @@ use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, v
 use crate::app::App;
 use crate::theme::{self, Theme};
 
+/// Separación entre un elemento y su tooltip.
+pub const TIP_GAP: f32 = 6.0;
+
+/// Tooltips de la app: mismo marco global (esquinas, padding, borde y sombra
+/// salen de `Theme::visuals`) y una separación uniforme del elemento.
+pub trait TipExt {
+    /// Tooltip normal (debajo o arriba del elemento, según haya sitio).
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self;
+    /// Tooltip al costado del elemento: para chips pegados al input, donde
+    /// arriba taparía lo que se está escribiendo.
+    fn tip_beside(self, text: impl Into<egui::WidgetText>) -> Self;
+}
+
+static BESIDE_ALTS: [egui::RectAlign; 2] = [egui::RectAlign::LEFT, egui::RectAlign::TOP];
+
+fn show_tip(resp: &egui::Response, text: egui::WidgetText, beside: bool) {
+    let mut tip = egui::Tooltip::for_enabled(resp).gap(TIP_GAP);
+    if beside {
+        tip.popup = tip.popup.align(egui::RectAlign::RIGHT).align_alternatives(&BESIDE_ALTS);
+    }
+    tip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text));
+    });
+}
+
+impl TipExt for egui::Response {
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        show_tip(&self, text.into(), false);
+        self
+    }
+    fn tip_beside(self, text: impl Into<egui::WidgetText>) -> Self {
+        show_tip(&self, text.into(), true);
+        self
+    }
+}
+
 /// Tecla modifiers en el sistema actual: símbolos en macOS, texto en los demás.
 pub fn cmd_key() -> &'static str {
     if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }

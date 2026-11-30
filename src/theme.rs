@@ -400,7 +400,12 @@ impl Theme {
         // widgets con esquinas de 2 px. Sin esto egui dibuja paneles "de app"
         // con rounding y sombras grandes que rompen el look de terminal.
         v.window_corner_radius = egui::CornerRadius::same(4);
-        v.menu_corner_radius = egui::CornerRadius::same(4);
+        // Popups y tooltips (Frame::popup): esquinas redondeadas, superficie
+        // elevada sobre los paneles y borde sutil; el padding sale de
+        // `popup_style` (spacing.menu_margin).
+        v.menu_corner_radius = egui::CornerRadius::same(6);
+        v.window_fill = mix(self.background, self.foreground, if self.dark { 0.14 } else { 0.03 });
+        v.window_stroke = egui::Stroke::new(1.0, self.border());
         let small_shadow = egui::Shadow {
             offset: [0, 1],
             blur: 2,
@@ -408,7 +413,12 @@ impl Theme {
             color: Color32::from_black_alpha(60),
         };
         v.window_shadow = small_shadow;
-        v.popup_shadow = small_shadow;
+        v.popup_shadow = egui::Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        };
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,

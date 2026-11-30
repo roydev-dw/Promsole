@@ -1,6 +1,7 @@
 //! Barra lateral de pestañas vertical: buscador, lista de
 //! sesiones con ruta/rama, menú contextual y las mismas acciones de siempre.
 
+use crate::widgets::TipExt;
 use std::path::Path;
 
 use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -194,7 +195,7 @@ fn color_menu(ui: &mut egui::Ui, app: &App, th: &Theme, current: Option<usize>) 
                 ui.painter().text(center + vec2(0.5, 0.5), Align2::CENTER_CENTER, "✓", app.ui_font(0.0), Color32::from_gray(30));
                 ui.painter().text(center, Align2::CENTER_CENTER, "✓", app.ui_font(0.0), Color32::WHITE);
             }
-            if resp.on_hover_text(name).clicked() {
+            if resp.tip(name).clicked() {
                 chosen = Some(choice);
             }
         }

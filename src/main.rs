@@ -67,6 +67,7 @@ fn main() -> eframe::Result<()> {
     // Modo de depuración: workspace con una sola pestaña.
     let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
     // Modo de depuración: abre el menú del + de la barra lateral.
+    let hover_tooltip = args.iter().any(|a| a == "--hover-tooltip");
     let open_new_menu = args.iter().any(|a| a == "--open-new-menu");
 
     let debug_picker = args
@@ -202,6 +203,7 @@ fn main() -> eframe::Result<()> {
             }
             app.debug_new_menu = open_new_menu;
             app.debug_bell = open_bell;
+            app.debug_hover_tooltip = hover_tooltip;
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);

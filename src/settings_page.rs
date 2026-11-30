@@ -2,6 +2,7 @@
 //! barra lateral: título centrado, navegación izquierda y contenido a la derecha.
 //! Toda la página usa Inter (familia proporcional), como en la vista original.
 
+use crate::widgets::TipExt;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -450,7 +451,7 @@ fn account_row(
     let vr = Rect::from_min_max(pos2(value_left, r.top()), pos2(value_right, r.bottom()));
     let _ = ui
         .interact(vr, Id::new(("account_value", label)), Sense::hover())
-        .on_hover_text(value);
+        .tip(value);
     ui.painter().text(
         pos2(value_right, r.center().y),
         Align2::RIGHT_CENTER,

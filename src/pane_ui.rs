@@ -1,6 +1,7 @@
 //! Dibujo de un panel: bloques planos, línea de comandos, statusline tipo
 //! lualine, barra de búsqueda y programas a pantalla completa (vim, top...).
 
+use crate::widgets::TipExt;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1481,7 +1482,7 @@ fn pane_close_button(
     let r = widgets::close_rect(card);
     let resp = ui
         .interact(r, Id::new(("pane_close", id)), Sense::click())
-        .on_hover_text("Cerrar panel (⌘W)");
+        .tip("Cerrar panel (⌘W)");
     widgets::paint_close(ui.painter(), r, &th, resp.hovered());
     if resp.clicked() {
         // Enfoca este panel y cierra ése, no el que estuviera enfocado antes.
@@ -2246,7 +2247,7 @@ fn statusline(
                 context::open_statusline_picker(app, ui.ctx(), kind);
             }
             if !picker_tooltips_off(app) {
-                resp.on_hover_text(tip_text);
+                resp.tip_beside(tip_text);
             }
             app.chip_anchors.insert(kind, r);
         }
@@ -2456,7 +2457,7 @@ fn statusline(
             clicks.push(kind);
         }
         if !picker_tooltips_off(app) {
-            resp.on_hover_text(tip_text);
+            resp.tip_beside(tip_text);
         }
         if focused && interactive {
             app.chip_anchors.insert(kind, r);

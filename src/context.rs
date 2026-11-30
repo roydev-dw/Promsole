@@ -4,6 +4,7 @@
 //! (CursorLine) y coincidencias resaltadas. También contiene la lógica pura de
 //! ordenado/filtrado para poder probarla sin depender de la interfaz.
 
+use crate::widgets::TipExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1084,7 +1085,7 @@ fn node_picker(app: &mut App, ctx: &egui::Context) {
                         let is_active = version_eq(v, &active);
                         row_icon(&p, a, rr.center().y, rr.left(), RowIcon::Version, is_active);
                         let resp = if paint_row_text(&p, a, rr, v, &q, th.foreground) {
-                            resp.on_hover_text(v.as_str())
+                            resp.tip(v.as_str())
                         } else {
                             resp
                         };
@@ -1219,7 +1220,7 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
                         row_icon(&p, a, rr.center().y, rr.left(), kind, false);
                         let color = if i == sel || is_dir { th.foreground } else { th.muted() };
                         let resp = if paint_row_text(&p, a, rr, label, needle, color) {
-                            resp.on_hover_text(label.to_string())
+                            resp.tip(label.to_string())
                         } else {
                             resp
                         };
@@ -1287,7 +1288,7 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
                             Pos2::new(prev.left(), y - row_h / 2.0),
                             Pos2::new(prev.right(), y + row_h / 2.0),
                         );
-                        ui.allocate_rect(line, Sense::hover()).on_hover_text(item.text.clone());
+                        ui.allocate_rect(line, Sense::hover()).tip(item.text.clone());
                     }
                     if let Some(is_dir) = item.icon {
                         let icon = Rect::from_center_size(
@@ -1416,7 +1417,7 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
                         let active = name_eq(b, &current);
                         row_icon(&p, a, rr.center().y, rr.left(), RowIcon::Branch, active);
                         let resp = if paint_row_text(&p, a, rr, b, &q, th.foreground) {
-                            resp.on_hover_text(b.clone())
+                            resp.tip(b.clone())
                         } else {
                             resp
                         };

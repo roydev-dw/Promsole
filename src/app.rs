@@ -316,6 +316,8 @@ pub struct App {
     pub bell_open: bool,
     pub bell_anchor: Option<egui::Rect>,
     pub debug_bell: bool,
+    /// Depuración: mantiene el puntero sobre el chip de carpeta (tooltip fijo).
+    pub debug_hover_tooltip: bool,
     /// Depuración: filtro de temas inicial en Configuración.
     pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
@@ -418,6 +420,7 @@ impl App {
             bell_open: false,
             bell_anchor: None,
             debug_bell: false,
+            debug_hover_tooltip: false,
             debug_theme_filter: None,
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),
@@ -641,6 +644,8 @@ impl App {
         ctx.global_style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(6.0, 4.0);
             s.spacing.button_padding = egui::vec2(8.0, 3.0);
+            // Aire interno de tooltips y menús (Frame::popup).
+            s.spacing.menu_margin = egui::Margin::symmetric(8, 5);
             s.interaction.selectable_labels = true;
         });
         self.applied_font = self.settings.font_size;
@@ -2277,6 +2282,7 @@ impl eframe::App for App {
                 Overlay::History { .. } | Overlay::Completions { .. }
             )
         {
+        self.sync_workspace_active();
             self.shortcuts(&ctx);
         } else if ctx
             .input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::P)))

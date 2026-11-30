@@ -3,6 +3,7 @@
 //! dentro de un cuadro de 14x14 centrado en el rectángulo que se les pasa,
 //! así que no dependen de glifos que puedan faltar en la fuente.
 
+use crate::widgets::TipExt;
 use egui::{Color32, Rect, Stroke, pos2, vec2};
 
 /// Trazo único de todos los iconos.
@@ -37,7 +38,7 @@ pub fn button(
     tooltip: &str,
     draw: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> bool {
-    let resp = ui.interact(rect, id, egui::Sense::click()).on_hover_text(tooltip);
+    let resp = ui.interact(rect, id, egui::Sense::click()).tip(tooltip);
     if resp.hovered() {
         ui.painter().rect_filled(rect, BTN_RADIUS, th.surface2());
     }
