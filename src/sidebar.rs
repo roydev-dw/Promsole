@@ -363,31 +363,30 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
         .frame(
             egui::Frame::NONE
                 .fill(th.surface())
-                .inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 6 }),
+                .inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 6 }),
         )
         .show(ui, |ui| {
             // ------------------------------------------------------ encabezado
             let mut tab_filter = app.tab_filter.clone();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            // Misma altura y mismo centro que la fila de pestañas del área
+            // principal: la regla del filtro cae en su línea base.
+            let (hdr, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), crate::tabstrip::HEIGHT),
+                Sense::hover(),
+            );
+            {
                 let gap = icons::BTN_GAP;
-                ui.add_space(4.0);
-                let w = (ui.available_width() - 2.0 * BTN - 2.0 * gap).max(40.0);
-                widgets::search_field(
-                    ui,
-                    app,
-                    Id::new("tab_filter"),
-                    &mut tab_filter,
-                    "Buscar pestañas…",
-                    w,
+                let cy = hdr.top() + crate::tabstrip::TOP_GAP + (crate::tabstrip::HEIGHT - crate::tabstrip::TOP_GAP - 1.0) * 0.5;
+                let plus = icons::button_rect(pos2(hdr.right() - BTN / 2.0, cy));
+                let split = icons::button_rect(pos2(plus.left() - gap - BTN / 2.0, cy));
+                let field = Rect::from_min_max(
+                    pos2(hdr.left() + 4.0, hdr.bottom() - widgets::SEARCH_H),
+                    pos2((split.left() - gap).max(hdr.left() + 44.0), hdr.bottom()),
                 );
-                ui.add_space(gap);
-                let split = ui.allocate_exact_size(vec2(BTN, BTN), Sense::hover()).0;
+                widgets::search_field_at(ui, app, Id::new("tab_filter"), &mut tab_filter, "Buscar pestañas…", field);
                 if icons::button(ui, &th, Id::new("sidebar_split"), split, "Dividir panel a la derecha", icons::split) {
                     app.do_action(Action::SplitRight, &ctx);
                 }
-                ui.add_space(gap);
-                let plus = ui.allocate_exact_size(vec2(BTN, BTN), Sense::hover()).0;
                 let presp = ui.interact(plus, Id::new("sidebar_new_menu"), Sense::click());
                 if presp.hovered() || egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&presp)) {
                     ui.painter().rect_filled(plus, icons::BTN_RADIUS, th.surface2());
@@ -415,7 +414,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     Some(true) => app.new_workspace(&ctx),
                     None => {}
                 }
-            });
+            }
             app.tab_filter = tab_filter;
             ui.add_space(6.0);
 

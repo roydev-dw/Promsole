@@ -116,8 +116,15 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         .interact(search, Id::new("title_search"), Sense::click())
         .on_hover_text("Buscar sesiones, agentes, archivos…");
 
-    // Lado derecho: nueva pestaña y avatar en texto, estilo Neovim.
-    let plus = rect_icon(bar.right() - 12.0 - 36.0 - icons::BTN_GAP - icons::BTN / 2.0);
+    // Lado derecho: nueva pestaña y avatar en texto, estilo Neovim. La
+    // separación visible entre ambos es la misma que entre los iconos de la
+    // izquierda (hueco BTN_GAP entre cajas de botón).
+    let label = format!("[{}]", crate::model::display_initials(&app.user_name, app.settings.initials.as_deref()));
+    let label_font = app.ui_bold(0.0);
+    let label_w = p.layout_no_wrap(label.clone(), label_font.clone(), th.accent).size().x;
+    let avatar_w = label_w + 2.0 * icons::BTN_GAP;
+    let avatar = Rect::from_center_size(pos2(bar.right() - 12.0 - avatar_w / 2.0, cy), vec2(avatar_w, icons::BTN));
+    let plus = rect_icon(avatar.left() - icons::BTN_GAP - icons::BTN / 2.0);
     let new_tab = icons::button(
         ui,
         &th,
@@ -126,17 +133,14 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         &widgets::shortcut_label("Nueva pestaña (⌘T)"),
         icons::plus,
     );
-
-    let avatar = Rect::from_center_size(pos2(bar.right() - 12.0 - 18.0, cy), vec2(36.0, icons::BTN));
     let avatar_resp = ui
         .interact(avatar, Id::new("title_avatar"), Sense::click())
         .on_hover_text(&app.user_name);
-    let label = format!("[{}]", crate::model::display_initials(&app.user_name, app.settings.initials.as_deref()));
     p.text(
         avatar.center(),
         Align2::CENTER_CENTER,
         label,
-        app.ui_bold(0.0),
+        label_font,
         if avatar_resp.hovered() {
             th.foreground
         } else {

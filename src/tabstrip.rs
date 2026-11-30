@@ -18,7 +18,7 @@ const PLUS_W: f32 = 28.0;
 /// Radio de las esquinas superiores de las pestañas.
 const RADIUS: f32 = 6.0;
 /// Aire sobre las pestañas.
-const TOP_GAP: f32 = 4.0;
+pub const TOP_GAP: f32 = 4.0;
 const PAD_X: f32 = 12.0;
 const GAP: f32 = 8.0;
 const ICON_W: f32 = 16.0;

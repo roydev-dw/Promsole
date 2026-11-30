@@ -3,7 +3,7 @@
 //! dentro de un cuadro de 14x14 centrado en el rectángulo que se les pasa,
 //! así que no dependen de glifos que puedan faltar en la fuente.
 
-use egui::{Color32, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Rect, Stroke, pos2, vec2};
 
 /// Trazo único de todos los iconos.
 pub const STROKE: f32 = 1.5;
@@ -46,16 +46,13 @@ pub fn button(
     resp.clicked()
 }
 
-/// Dos paneles superpuestos: mostrar/ocultar la barra lateral.
+/// Panel con barra lateral: un solo contorno y un divisor vertical.
 pub fn tabs(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let size = vec2(10.0, 9.0);
-    let back = Rect::from_min_size(pos2(c.x - R, c.y - R), size);
-    let front = Rect::from_min_size(pos2(c.x + R - size.x, c.y + R - size.y), size);
-    p.rect_stroke(back, 1.5, s, egui::StrokeKind::Middle);
-    p.rect_filled(front, 1.5, color.gamma_multiply(0.20));
-    p.rect_stroke(front, 1.5, s, egui::StrokeKind::Middle);
+    let rect = Rect::from_center_size(c, vec2(2.0 * R, 2.0 * R));
+    p.rect_stroke(rect, 2.0, s, egui::StrokeKind::Middle);
+    line(p, pos2(c.x - 1.5, c.y - R), pos2(c.x - 1.5, c.y + R), s);
 }
 
 /// Panel dividido: una columna y dos celdas apiladas.
@@ -207,21 +204,24 @@ pub fn arrow_up(p: &egui::Painter, r: Rect, color: Color32) {
     line(p, pos2(c.x, c.y - 5.5), pos2(c.x + 4.0, c.y - 1.0), s);
 }
 
-/// Engranaje con ocho dientes bien definidos (no un "sol" de rayos).
+/// Engranaje en contorno: un solo perfil cerrado con seis dientes y un
+/// círculo central hueco.
 pub fn gear(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    p.circle_stroke(c, 3.6, s);
-    p.circle_stroke(c, 1.5, s);
-    for i in 0..8 {
-        let a = std::f32::consts::TAU * i as f32 / 8.0;
-        let (sin, cos) = a.sin_cos();
-        let from = pos2(c.x + cos * 4.1, c.y + sin * 4.1);
-        let to = pos2(c.x + cos * R, c.y + sin * R);
-        line(p, from, to, s);
-        let cap: Vec2 = vec2(-sin, cos) * 1.2;
-        line(p, to - cap, to + cap, s);
+    let (root, tip) = (4.3_f32, R + 0.2);
+    let (base_half, tip_half) = (13.0_f32.to_radians(), 8.5_f32.to_radians());
+    let n = 6;
+    let mut pts = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let a = std::f32::consts::TAU * i as f32 / n as f32 - std::f32::consts::FRAC_PI_2;
+        for (rad, da) in [(root, -base_half), (tip, -tip_half), (tip, tip_half), (root, base_half)] {
+            let t = a + da;
+            pts.push(pos2(c.x + rad * t.cos(), c.y + rad * t.sin()));
+        }
     }
+    p.add(egui::Shape::closed_line(pts, s));
+    p.circle_stroke(c, 1.5, s);
 }
 
 /// Capas: dos rectángulos redondeados del mismo tamaño, desplazados en
