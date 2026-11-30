@@ -23,7 +23,7 @@ Terminal moderna para macOS inspirada en Warp, con estilo Neovim: bloques de com
 brew install --cask roydev-dw/tap/promsole
 ```
 
-Ese comando agrega el tap y la instala en un solo paso. Si Homebrew avisa que el tap no es de confianza, ejecuta antes `brew trust roydev-dw/tap`. Para actualizar: `brew upgrade --cask roydev-dw/tap/promsole`.
+Ese comando agrega el tap y la instala en un solo paso. Si Homebrew avisa que el tap no es de confianza, ejecuta antes `brew trust roydev-dw/tap`. Para actualizar: `brew update && brew upgrade --cask roydev-dw/tap/promsole`.
 
 El cask descarga el zip del release, instala `Promsole.app` y le quita la cuarentena para que puedas abrirla sin problemas. La app está firmada de forma ad-hoc, no con un certificado de Apple: si la descargas a mano, macOS puede pedirte que la abras desde «Configuración del sistema → Privacidad y seguridad».
 

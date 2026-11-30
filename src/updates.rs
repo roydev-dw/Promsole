@@ -123,7 +123,7 @@ impl Method {
     /// Comando que actualiza la app; `None` si hay que abrir la página.
     pub fn command(self) -> Option<&'static str> {
         match self {
-            Method::Homebrew => Some("brew upgrade --cask roydev-dw/tap/promsole"),
+            Method::Homebrew => Some("brew update && brew upgrade --cask roydev-dw/tap/promsole"),
             Method::Scoop => Some("scoop update promsole"),
             Method::Npm => Some("npm i -g promsole@latest"),
             Method::Winget => Some("winget upgrade roydev-dw.Promsole"),
