@@ -71,6 +71,15 @@ pub fn close_rect(card: Rect) -> Rect {
     )
 }
 
+/// × de tarjeta de la barra lateral: misma columna derecha que el botón + de
+/// arriba (centro a BTN/2 del borde) y centrada en la línea `cy` del título.
+pub fn close_rect_at(card: Rect, cy: f32) -> Rect {
+    Rect::from_center_size(
+        egui::pos2(card.right() - crate::icons::BTN / 2.0, cy),
+        vec2(CLOSE_SIZE, CLOSE_SIZE),
+    )
+}
+
 /// Dibuja la × con dos líneas de 10 px y trazo 1.6 (sin glifo de fuente).
 pub fn paint_close(p: &egui::Painter, r: Rect, th: &Theme, hovered: bool) {
     if hovered {
@@ -82,10 +91,10 @@ pub fn paint_close(p: &egui::Painter, r: Rect, th: &Theme, hovered: bool) {
 
 /// Alto del campo de búsqueda, compartido por barra lateral, configuración y popups.
 pub const SEARCH_H: f32 = 28.0;
-/// Prompt: 2 px de holgura + `> ` en monoespaciada (~12 px) + 4 px.
+/// Prompt: 2 px de holgura + `❯` en la fuente de la terminal + holgura.
 pub const SEARCH_TEXT_X: f32 = 18.0;
 
-/// Buscador tipo prompt de Telescope: prefijo `> ` en acento, texto y una
+/// Buscador tipo prompt de Telescope: prefijo `❯` (el de la línea de comandos) en acento, texto y una
 /// línea inferior fina; sin fondo redondeado. La firma es la de siempre.
 pub fn search_field(
     ui: &mut egui::Ui,
@@ -116,8 +125,8 @@ pub fn search_field_at(
     p.text(
         egui::pos2(rect.left() + 2.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "> ",
-        font.clone(),
+        "❯",
+        app.font(),
         th.accent,
     );
     let resp = ui.put(

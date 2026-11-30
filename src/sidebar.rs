@@ -18,6 +18,9 @@ const BTN: f32 = icons::BTN;
 const CARD_PAD_Y: f32 = 8.0;
 /// Interlineado entre las tres líneas de texto de la tarjeta.
 const LINE_GAP: f32 = 4.0;
+/// Las cajas de línea llevan más aire abajo (descendentes) que tinta arriba:
+/// se baja el bloque para que la tinta quede simétrica en la tarjeta.
+const INK_SHIFT: f32 = 2.0;
 
 /// Centros verticales de las líneas que realmente se dibujan (2 o 3), con
 /// interlineado uniforme y el bloque centrado dentro de la tarjeta.
@@ -33,6 +36,7 @@ fn line_centers(p: &egui::Painter, rect: Rect, fonts: &[FontId]) -> Vec<f32> {
     } else {
         rect.top() + (rect.height() - total) * 0.5
     };
+    y += INK_SHIFT;
     let mut centers = Vec::with_capacity(heights.len());
     for h in heights {
         centers.push(y + h * 0.5);
@@ -376,7 +380,8 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
             );
             {
                 let gap = icons::BTN_GAP;
-                let cy = hdr.top() + crate::tabstrip::TOP_GAP + (crate::tabstrip::HEIGHT - crate::tabstrip::TOP_GAP - 1.0) * 0.5;
+                // Botones centrados con el texto del buscador (misma línea central).
+                let cy = hdr.bottom() - widgets::SEARCH_H * 0.5;
                 let plus = icons::button_rect(pos2(hdr.right() - BTN / 2.0, cy));
                 let split = icons::button_rect(pos2(plus.left() - gap - BTN / 2.0, cy));
                 let field = Rect::from_min_max(
@@ -516,18 +521,16 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                             if active { th.foreground } else { icon_color },
                         );
                     } else {
-                        ui.painter().text(
-                            pos2(icon_x, title_y),
-                            Align2::LEFT_CENTER,
-                            ">_",
-                            app.ui_font(0.0),
-                            icon_color,
+                        icons::terminal(
+                            ui.painter(),
+                            Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
+                            if active { th.accent } else { icon_color },
                         );
                     }
 
                     let text_x = rect.left() + 34.0;
                     // Zona derecha: punto de ejecución y ×, con 6px de holgura.
-                    let dot_x = rect.right() - 40.0;
+                    let dot_x = rect.right() - 44.0;
                     let text_max = (dot_x - 6.0 - text_x).max(20.0);
                     let has_changes = row.insertions > 0 || row.deletions > 0;
                     let changes_w = if has_changes {
@@ -539,7 +542,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     // El contador del workspace va en la fila del título, en
                     // muted y alineado a la derecha, sin tapar la × (22 px).
                     let badge = if is_ws { Some(if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) }) } else { None };
-                    let badge_right = rect.right() - 34.0;
+                    let badge_right = rect.right() - 32.0;
                     let badge_w = badge.as_ref().map(|b| {
                         ui.painter().layout_no_wrap(b.clone(), path_font.clone(), th.muted()).size().x + 8.0
                     }).unwrap_or(0.0);
@@ -597,7 +600,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     }
 
                     // Sin distintivo: la × (22×22) aparece sólo al hover de la tarjeta.
-                    let close_rect = widgets::close_rect(rect);
+                    let close_rect = widgets::close_rect_at(rect, title_y);
                     // Registrar siempre el botón: si sólo se registrara en
                     // hover, el primer clic se pierde al cambiar el foco.
                     let cresp = ui.interact(close_rect, id.with("close"), Sense::click());
@@ -732,7 +735,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     );
 
                     // Sin distintivo; la × aparece sólo con el mouse sobre la tarjeta.
-                    let close_rect = widgets::close_rect(rect);
+                    let close_rect = widgets::close_rect_at(rect, rect.center().y);
                     let cresp = ui.interact(close_rect, id.with("close"), Sense::click());
                     if hovered {
                         widgets::paint_close(ui.painter(), close_rect, &th, cresp.hovered());

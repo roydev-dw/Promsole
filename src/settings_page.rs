@@ -301,8 +301,8 @@ fn settings_search(
     ui.painter().text(
         pos2(rect.left() + 2.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "> ",
-        font.clone(),
+        "❯",
+        app.font(),
         th.accent,
     );
     let resp = ui.put(

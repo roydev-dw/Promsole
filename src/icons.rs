@@ -55,16 +55,15 @@ pub fn tabs(p: &egui::Painter, r: Rect, color: Color32) {
     line(p, pos2(c.x - 1.5, c.y - R), pos2(c.x - 1.5, c.y + R), s);
 }
 
-/// Panel dividido: una columna y dos celdas apiladas.
+/// Panel dividido: un solo contorno (como `tabs`), una columna a la izquierda
+/// y dos celdas a la derecha, con divisores en vez de tres cajas.
 pub fn split(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();
     let s = Stroke::new(STROKE, color);
-    let left = Rect::from_center_size(pos2(c.x - 3.0, c.y), vec2(5.0, 2.0 * R));
-    let top = Rect::from_center_size(pos2(c.x + 3.0, c.y - 2.75), vec2(5.0, 5.0));
-    let bottom = Rect::from_center_size(pos2(c.x + 3.0, c.y + 2.75), vec2(5.0, 5.0));
-    for q in [left, top, bottom] {
-        p.rect_stroke(q, 1.0, s, egui::StrokeKind::Middle);
-    }
+    let rect = Rect::from_center_size(c, vec2(2.0 * R, 2.0 * R));
+    p.rect_stroke(rect, 2.0, s, egui::StrokeKind::Middle);
+    line(p, pos2(c.x - 0.5, c.y - R), pos2(c.x - 0.5, c.y + R), s);
+    line(p, pos2(c.x - 0.5, c.y), pos2(c.x + R, c.y), s);
 }
 
 /// Campanita de notificaciones, estilo contorno: cúpula, base abierta con
@@ -217,6 +216,15 @@ pub fn plus(p: &egui::Painter, r: Rect, color: Color32) {
     let s = Stroke::new(STROKE, color);
     line(p, pos2(c.x - 5.5, c.y), pos2(c.x + 5.5, c.y), s);
     line(p, pos2(c.x, c.y - 5.5), pos2(c.x, c.y + 5.5), s);
+}
+
+/// Terminal (>_): chevron y guion bajo, misma caja óptica y trazo.
+pub fn terminal(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    line(p, pos2(c.x - R, c.y - 3.5), pos2(c.x - 1.5, c.y), s);
+    line(p, pos2(c.x - 1.5, c.y), pos2(c.x - R, c.y + 3.5), s);
+    line(p, pos2(c.x + 0.5, c.y + 3.5), pos2(c.x + R, c.y + 3.5), s);
 }
 
 /// Flecha hacia arriba (fila "Directorio superior").
