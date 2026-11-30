@@ -1,5 +1,14 @@
 # Novedades de Promsole
 
+## 0.1.8
+
+- Arrastra archivos o carpetas desde Finder a la ventana y se pega su ruta, lista para usar en el prompt o en el programa que esté corriendo. Gracias a @jonathanleivag (#4).
+- Íconos Nerd Font en la terminal: Neovim, eza, starship y compañía muestran sus íconos. Gracias a @jonathanleivag (#4).
+- En los workspaces, la pestaña marcada ahora sigue a la que eliges (clic, ⌘1…9 o barra lateral).
+- Los botones rojo, amarillo y verde de macOS quedan centrados con la barra superior.
+- Tooltips con esquinas redondeadas, más aire y sin tapar lo que escribes.
+- Tests que fallaban en Windows corregidos.
+
 ## 0.1.7
 
 - Instala la skill de Promsole para Claude Code desde Configuración → Funciones → Claude Code: ves si está instalada o desactualizada y la instalas o actualizas con un botón. Gracias a @jonathanleivag (#3).
