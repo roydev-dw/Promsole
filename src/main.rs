@@ -12,6 +12,8 @@ mod control;
 mod fonts;
 mod git;
 mod icons;
+#[cfg(target_os = "macos")]
+mod macos_titlebar;
 mod model;
 mod mouse;
 mod overlays;

@@ -8,18 +8,8 @@ use crate::app::{App, Overlay, SettingsPage};
 use crate::icons;
 use crate::widgets;
 
-/// Centro vertical de los semáforos de macOS medido en pantalla (2x): los
-/// círculos rojo/amarillo/verde miden ~11 pt y quedan a 10,5 pt del borde
-/// superior. winit 0.30 no permite moverlos (no hay API y objc2 sólo es
-/// dependencia transitiva), así que la barra se dimensiona para que su centro
-/// coincida con el de los botones: 2 × 16 = 32 pt.
-#[cfg(target_os = "macos")]
-pub const TRAFFIC_CENTER_Y: f32 = 16.0;
-
-#[cfg(target_os = "macos")]
-pub const HEIGHT: f32 = TRAFFIC_CENTER_Y * 2.0;
-/// Sin semáforos (Windows/Linux) la barra mantiene su altura holgada.
-#[cfg(not(target_os = "macos"))]
+/// Altura de la barra. En macOS los semáforos nativos se reposicionan para
+/// quedar centrados en ella (ver `macos_titlebar`).
 pub const HEIGHT: f32 = 38.0;
 
 /// Holgura fija a la izquierda: en macOS deja sitio a los semáforos;

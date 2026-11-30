@@ -2247,6 +2247,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
+        // Semáforos nativos centrados en la barra (barato e idempotente).
+        #[cfg(target_os = "macos")]
+        crate::macos_titlebar::centrar_semaforo(crate::titlebar::HEIGHT as f64);
         // Con un pedido de control remoto en espera, el teclado es del cuadro
         // de confirmación: se toma antes que los atajos y los paneles.
         crate::approval_ui::capture_keys(self, &ctx);
