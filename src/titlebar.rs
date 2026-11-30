@@ -116,25 +116,16 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         .interact(search, Id::new("title_search"), Sense::click())
         .on_hover_text("Buscar sesiones, agentes, archivos…");
 
-    // Lado derecho: nueva pestaña y avatar en texto, estilo Neovim. La
-    // separación visible entre ambos es la misma que entre los iconos de la
-    // izquierda (hueco BTN_GAP entre cajas de botón).
-    let label = format!("[{}]", crate::model::display_initials(&app.user_name, app.settings.initials.as_deref()));
+    // Lado derecho: campanita e iniciales entre llaves (como una variable), en
+    // el color de acento del tema. Hueco BTN_GAP entre ambos.
+    let initials = crate::model::display_initials(&app.user_name, app.settings.initials.as_deref());
     let label_font = app.ui_bold(0.0);
-    let label_w = p.layout_no_wrap(label.clone(), label_font.clone(), th.accent).size().x;
+    let brace_w = |t: &str| p.layout_no_wrap(t.to_owned(), label_font.clone(), th.accent).size().x;
+    let label_w = brace_w(&format!("{{{initials}}}"));
     let avatar_w = label_w + 2.0 * icons::BTN_GAP;
     let avatar = Rect::from_center_size(pos2(bar.right() - 12.0 - avatar_w / 2.0, cy), vec2(avatar_w, icons::BTN));
-    let plus = rect_icon(avatar.left() - icons::BTN_GAP - icons::BTN / 2.0);
-    let new_tab = icons::button(
-        ui,
-        &th,
-        Id::new("title_new_tab"),
-        plus,
-        &widgets::shortcut_label("Nueva pestaña (⌘T)"),
-        icons::plus,
-    );
-    // Campanita de novedades, antes del +, con punto si hay versión nueva.
-    let bell = rect_icon(plus.center().x - icons::BTN - icons::BTN_GAP);
+    // Campanita de novedades, con punto si hay versión nueva.
+    let bell = rect_icon(avatar.left() - icons::BTN_GAP - icons::BTN / 2.0);
     let bell_clicked = icons::button(
         ui,
         &th,
@@ -155,17 +146,18 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     let avatar_resp = ui
         .interact(avatar, Id::new("title_avatar"), Sense::click())
         .on_hover_text(&app.user_name);
-    p.text(
-        avatar.center(),
-        Align2::CENTER_CENTER,
-        label,
-        label_font,
-        if avatar_resp.hovered() {
-            th.foreground
-        } else {
-            th.accent
-        },
-    );
+    // Llaves un poco más tenues que las letras; todo en th.accent.
+    let hovered = avatar_resp.hovered();
+    let letters = if hovered { th.foreground } else { th.accent };
+    let braces = if hovered { th.foreground } else { th.accent.gamma_multiply(0.65) };
+    let lay = |t: &str, c| p.layout_no_wrap(t.to_owned(), label_font.clone(), c);
+    let (lb, mid, rb) = (lay("{", braces), lay(&initials, letters), lay("}", braces));
+    let mut x = avatar.center().x - label_w / 2.0;
+    for g in [lb, mid, rb] {
+        let w = g.size().x;
+        p.galley(pos2(x, cy - g.size().y / 2.0), g, letters);
+        x += w;
+    }
 
     // Aplicar acciones al final, cuando ya no hay préstamos pendientes.
     if toggle {
@@ -181,9 +173,6 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
             query: String::new(),
             selected: 0,
         };
-    }
-    if new_tab {
-        app.new_tab(&ctx, None);
     }
     if avatar_resp.clicked() {
         app.open_settings(SettingsPage::Account);
