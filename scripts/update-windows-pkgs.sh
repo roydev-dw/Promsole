@@ -96,19 +96,19 @@ EOF
 EOF
 } > "$ROOT/packaging/scoop/promsole.json"
 
-# --- winget (esquema 1.10.0, multi-archivo) ---------------------------------
+# --- winget (esquema 1.28.0, multi-archivo) ---------------------------------
 mkdir -p "$WINGET_DIR"
 cat > "$WINGET_DIR/roydev-dw.Promsole.yaml" <<EOF
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 PackageIdentifier: roydev-dw.Promsole
 PackageVersion: $VERSION
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.10.0
+ManifestVersion: 1.28.0
 EOF
 
 cat > "$WINGET_DIR/roydev-dw.Promsole.installer.yaml" <<EOF
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: roydev-dw.Promsole
 PackageVersion: $VERSION
 InstallerType: zip
@@ -122,11 +122,11 @@ Installers:
     InstallerSha256: $SHA_UPPER
     ReleaseDate: $RELEASE_DATE
 ManifestType: installer
-ManifestVersion: 1.10.0
+ManifestVersion: 1.28.0
 EOF
 
 cat > "$WINGET_DIR/roydev-dw.Promsole.locale.en-US.yaml" <<EOF
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: roydev-dw.Promsole
 PackageVersion: $VERSION
 PackageLocale: en-US
@@ -143,8 +143,8 @@ Tags:
   - terminal-emulator
   - rust
   - egui
-ManifestType: locale
-ManifestVersion: 1.10.0
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
 EOF
 
 echo "Listo: packaging/scoop/promsole.json y $WINGET_DIR/*.yaml"
