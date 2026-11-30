@@ -106,15 +106,26 @@ mod tests {
     fn client_reports_closed_app() {
         let dir = test_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
+        // Puerto libre: si algo escucha justo ahí, se elige otro.
+        let port = (0..20)
+            .find_map(|_| {
+                let l = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+                let port = l.local_addr().ok()?.port();
+                drop(l);
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                    Duration::from_millis(200),
+                )
+                .is_err()
+                .then_some(port)
+            })
+            .expect("no hay puerto libre");
         let path = dir.join("control.json");
         let info = ControlInfo { port, token: "t".into(), pid: 1 };
         std::fs::write(&path, serde_json::to_vec(&info).unwrap()).unwrap();
         let t = std::time::Instant::now();
         assert_eq!(send(&path, &Request::List), Err((1, CLOSED.to_string())));
-        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(t.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

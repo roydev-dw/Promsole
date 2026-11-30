@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(
             parse_args(&s(&["tab", "--cwd", "~/a b", "--run", "pnpm build:ce && pnpm preview:ce", "--title", "mfe", "--workspace", "nav", "--focus"]), here(), home()).unwrap(),
             CtlCommand::Send(Request::Tab {
-                cwd: "/Users/u/a b".into(),
+                cwd: home().join("a b").to_string_lossy().into_owned(),
                 run: Some("pnpm build:ce && pnpm preview:ce".into()),
                 title: Some("mfe".into()),
                 workspace: Some("nav".into()),
@@ -310,6 +310,14 @@ mod tests {
         let raw = base.join("a").join("..").join("a");
         let got = canonical_dir(&raw.to_string_lossy()).unwrap();
         let want = std::fs::canonicalize(base.join("a")).unwrap();
+        #[cfg(windows)]
+        let want = {
+            let w = want.to_string_lossy().into_owned();
+            match w.strip_prefix(r"\\?\") {
+                Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+                _ => PathBuf::from(w),
+            }
+        };
         assert_eq!(std::path::PathBuf::from(&got), want);
         assert!(!got.contains(".."));
         let missing = base.join("nope").to_string_lossy().into_owned();
