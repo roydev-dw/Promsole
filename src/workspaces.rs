@@ -24,6 +24,19 @@ pub fn active_tab_id(workspaces: &[Workspace], wi: usize) -> Option<u64> {
     w.tabs.get(w.active.min(w.tabs.len().saturating_sub(1))).copied()
 }
 
+/// Hace que la pestaña activa de su workspace sea `tab_id` (la que el panel
+/// principal está mostrando). Devuelve `true` si cambió algo. Es la única
+/// fuente de verdad: la marca de la fila de pestañas y la tarjeta de la barra
+/// lateral leen `Workspace::active`, así que se sincroniza con la pestaña global.
+pub fn mark_active(workspaces: &mut [Workspace], tab_id: u64) -> bool {
+    let Some(wi) = find_workspace(workspaces, tab_id) else { return false };
+    let w = &mut workspaces[wi];
+    let Some(pos) = w.tabs.iter().position(|&t| t == tab_id) else { return false };
+    let changed = w.active != pos;
+    w.active = pos;
+    changed
+}
+
 fn next_name(workspaces: &[Workspace]) -> String {
     let mut n = 1;
     loop {
@@ -307,6 +320,19 @@ mod tests {
 
     fn ws(id: u64, tabs: &[u64]) -> Workspace {
         Workspace { id, name: format!("Espacio {id}"), color: None, tabs: tabs.to_vec(), active: 0 }
+    }
+
+    #[test]
+    fn mark_active_sigue_a_la_pestana_seleccionada() {
+        let mut w = vec![ws(1, &[10, 11, 12]), ws(2, &[20, 21])];
+        assert_eq!(active_tab_id(&w, 0), Some(10));
+        assert!(mark_active(&mut w, 12));
+        assert_eq!(active_tab_id(&w, 0), Some(12));
+        assert_eq!(active_tab_id(&w, 1), Some(20)); // el otro workspace no cambia
+        assert!(!mark_active(&mut w, 12)); // sin cambios
+        assert!(mark_active(&mut w, 11));
+        assert_eq!(active_tab_id(&w, 0), Some(11));
+        assert!(!mark_active(&mut w, 99)); // pestaña suelta: nada
     }
 
     #[test]

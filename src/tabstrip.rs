@@ -4,6 +4,7 @@
 //! tenga una sola pestaña). Pestañas tipo "carpeta": la activa se funde con el
 //! contenido y la línea base corre a todo el ancho salvo bajo ella.
 
+use crate::widgets::TipExt;
 use egui::{Align2, Id, Rect, Sense, Stroke, vec2};
 
 use crate::app::App;
@@ -29,6 +30,7 @@ const MAX_W: f32 = 240.0;
 /// Dibuja la fila en `strip` y atiende clics, clic medio, ×, menú contextual
 /// y el botón +. El rectángulo lo reserva quien arma el layout principal.
 pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
+    app.sync_workspace_active();
     let Some(wi) = app.workspace_of_active() else { return };
     let active_id = workspaces::active_tab_id(&app.workspaces, wi);
     let ids: Vec<u64> = app.workspaces[wi].tabs.clone();
@@ -187,7 +189,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         plus_rect,
         if presp.hovered() { th.foreground } else { th.muted() },
     );
-    let presp = presp.on_hover_text("Nueva pestaña en el workspace");
+    let presp = presp.tip("Nueva pestaña en el workspace");
     if presp.clicked() {
         plus = true;
     }

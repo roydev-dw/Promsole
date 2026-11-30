@@ -958,11 +958,17 @@ impl App {
     }
 
     pub fn activate_tab_id(&mut self, id: u64) {
-        if let Some(i) = self.tab_index(id) {
-            self.active = i;
-            self.settings_selected = false;
-            self.focus_input = true;
-            self.mark_dirty();
+        if self.tab_index(id).is_some() {
+            self.focus_tab_id(id);
+        }
+    }
+
+    /// Alinea la pestaña marcada de cada workspace con la que muestra el panel
+    /// principal, sea cual sea el camino que cambió `self.active`.
+    pub fn sync_workspace_active(&mut self) {
+        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else { return };
+        if crate::workspaces::mark_active(&mut self.workspaces, id) {
+            self.dirty = true;
         }
     }
 
@@ -2206,6 +2212,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.debug_hover_tooltip && self.frames == 70 {
+            if let Some(r) = self.chip_anchors.get(&PickerKind::Dir) {
+                raw_input.events.push(egui::Event::PointerMoved(r.center()));
+            }
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_all(ctx);
         self.handle_control(ctx);
@@ -2268,6 +2282,7 @@ impl eframe::App for App {
             self.debug_bell = false;
             self.bell_open = true;
         }
+        self.sync_workspace_active();
         self.handle_screenshot(&ctx);
         if (self.applied_font - self.settings.font_size).abs() > f32::EPSILON {
             self.apply_style(&ctx);
@@ -2282,7 +2297,6 @@ impl eframe::App for App {
                 Overlay::History { .. } | Overlay::Completions { .. }
             )
         {
-        self.sync_workspace_active();
             self.shortcuts(&ctx);
         } else if ctx
             .input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::P)))
