@@ -289,6 +289,11 @@ impl Shell {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Promsole");
         cmd.env_remove("TERM_SESSION_ID");
+        // Control remoto: `"$PROMSOLE_CLI" ctl …` habla con esta instancia.
+        if let Ok(exe) = std::env::current_exe() {
+            cmd.env("PROMSOLE_CLI", exe);
+        }
+        cmd.env("PROMSOLE_CONTROL", crate::control::server::instance_file());
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;

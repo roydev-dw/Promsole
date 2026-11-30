@@ -4,9 +4,11 @@
 //! keeps its tabs and command history when it's closed.
 
 mod app;
+mod approval_ui;
 mod code_regions;
 mod cmdcheck;
 mod context;
+mod control;
 mod fonts;
 mod git;
 mod icons;
@@ -28,8 +30,22 @@ mod workspaces;
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(pid: u32) -> i32;
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Modo cliente (`promsole ctl …`): habla con la app abierta y sale; no crea ventana.
+    if args.get(1).map(String::as_str) == Some("ctl") {
+        #[cfg(windows)]
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+        std::process::exit(control::client::run_cli(&args[2..]));
+    }
     let screenshot = args
         .iter()
         .position(|a| a == "--screenshot")
@@ -40,6 +56,13 @@ fn main() -> eframe::Result<()> {
     let debug_split = args.iter().any(|a| a == "--split");
     // Modo de depuración: 3 pestañas con las 2 últimas en un workspace activo.
     let demo_workspace = args.iter().any(|a| a == "--demo-workspace");
+    // Modo de depuración: pedidos de control remoto falsos en el cuadro de
+    // confirmación (`--demo-approval [1|2|3|long|close|multi|open]`).
+    // Solo en builds de depuración: en release no se puede encolar nada falso.
+    #[cfg(debug_assertions)]
+    let demo_approval = args.iter().position(|a| a == "--demo-approval").map(|i| {
+        args.get(i + 1).filter(|v| !v.starts_with("--")).cloned().unwrap_or_else(|| "3".to_string())
+    });
 
     // Modo de depuración: workspace con una sola pestaña.
     let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
@@ -171,6 +194,10 @@ fn main() -> eframe::Result<()> {
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);
+            }
+            #[cfg(debug_assertions)]
+            if let Some(spec) = &demo_approval {
+                app.demo_approval(spec);
             }
             if let Some(page) = open_settings {
                 app.open_settings(page);

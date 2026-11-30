@@ -63,6 +63,32 @@ Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://g
 
 Necesitas Rust estable. Ejecuta `cargo build --release` y después `./bundle.sh`, que genera `dist/Promsole.app`. Si ya tienes un binario (por ejemplo, el universal de macOS), puedes pasarle la ruta con `BIN=ruta/al/binario ./bundle.sh`.
 
+## Controlar Promsole desde Claude Code
+
+Promsole puede recibir órdenes de Claude Code (u otro programa) para abrir pestañas, ejecutar comandos y leer su salida, con `promsole ctl …`. Dentro de cada pestaña de Promsole, la variable `PROMSOLE_CLI` apunta al binario y `PROMSOLE_CONTROL` al archivo de conexión.
+
+Para instalar la skill en Claude Code:
+
+```sh
+/Applications/Promsole.app/Contents/MacOS/promsole ctl install-skill
+```
+
+Esto crea `~/.claude/skills/promsole/SKILL.md`. Después, desde `claude` dentro de una pestaña de Promsole, puedes pedir por ejemplo: «abre el workspace `nav.code-workspace` en Promsole: en frontend corre `npm run dev` y en los mfe `pnpm build:ce && pnpm preview:ce`». Claude abre una pestaña por carpeta, agrupadas en el workspace «nav», y luego lee su salida para decirte si arrancaron. Tú sigues en tu pestaña.
+
+Comandos: `ctl tab`, `ctl run`, `ctl list`, `ctl read`, `ctl close` e `install-skill`. La respuesta es una línea JSON en stdout (también ante un error de uso: `{"ok":false,"error":"…"}`); el código de salida es 0 si todo salió bien, 1 si hubo un error, 2 si el usuario rechazó y 3 si no hubo respuesta a tiempo.
+
+- `ctl tab` responde `{"ok":true,"tab":N}` con el id de la pestaña nueva. La carpeta se guarda con su ruta canónica.
+- `ctl list` responde `{"ok":true,"tabs":[…]}`; cada pestaña trae `id`, `title`, `cwd`, `workspace` (o `null`), `running` (el comando que está corriendo, o `null`) y `last_exit` (código de salida del último comando terminado, o `null`).
+- `ctl read` responde `command` (o `null`), `running` (`true`/`false`), `exit` (`null` mientras corre) y `output` (las últimas líneas; 40 por defecto, máximo 500 con `--lines`).
+
+### Confirmación en Promsole
+
+Piden aprobación en un cuadro de Promsole: todo `ctl tab` (con o sin `--run`: abrir una terminal ya ejecuta el rc de tu shell y `git` en esa carpeta), `ctl run` y `ctl close` de una pestaña con un comando corriendo. `ctl list` y `ctl read` no la piden, ni `ctl close` de una pestaña sin nada corriendo. El cuadro muestra la carpeta, la pestaña y el workspace, y el comando completo (los tabs y las tiradas largas de espacios se ven marcados; si el comando no entra, la barra de desplazamiento queda visible y se indica cuántas líneas faltan). Puedes **Permitir** (Enter), **Rechazar** (Esc) o, si hay varios pedidos en cola, **Permitir los N**, que aprueba solo los N que muestra el botón. Para que no apruebes algo sin verlo, Enter y los botones de permitir no responden hasta que el pedido lleva un momento (menos de medio segundo) a la vista con la ventana de Promsole enfocada; si llega mientras estás en otra app, esa espera empieza cuando vuelves. No existe «permitir siempre». Si no respondes en 120 segundos, el pedido se descarta. Se rechazan sin preguntar los comandos con caracteres de control (salvo saltos de línea y tabs) o invisibles (de ancho cero, de dirección del texto y blancos especiales como el espacio de no separación o el espacio ideográfico; solo valen el espacio común, el tab y el salto de línea), y los `--title` o `--workspace` con cualquiera de esos caracteres (incluidos saltos de línea y tabs) o de más de 80 caracteres.
+
+> **No apruebes `ctl` de forma permanente en Claude Code.** Si lo haces, `ctl tab --run "<lo que sea>"` cabría en esa regla. El cuadro de Promsole es la segunda barrera; mantén también el permiso de Claude Code por llamada.
+
+El servidor solo escucha en `127.0.0.1` y exige un token guardado en un archivo legible solo por tu usuario.
+
 ## Desarrollo
 
 ```sh
@@ -82,6 +108,7 @@ cargo test
 - `--demo-workspace`: crea 3 pestañas y agrupa las 2 últimas en un workspace «Espacio 1» activo. Ejemplo: `TS_DATA_DIR=/tmp/wsdemo ./target/release/promsole --demo-workspace --screenshot /tmp/wsdemo/ws.png`. Si ya hay workspaces guardados en esa carpeta de datos, no los duplica.
 - `--demo-workspace-single`: crea 2 pestañas y deja la última sola en un workspace «Espacio 1» activo (un workspace puede tener una sola pestaña). Ejemplo: `TS_DATA_DIR=/tmp/wsone ./target/release/promsole --demo-workspace-single --screenshot /tmp/wsone/ws.png`.
 - `--open-new-menu`: abre el menú del botón + de la barra lateral («Nueva pestaña» / «Nuevo workspace») después de unos 60 cuadros (con `--screenshot` se ve en la imagen).
+- `--demo-approval 1|2|3|long|close|multi|open` (solo en builds de depuración): encola pedidos de control remoto falsos para ver el cuadro de confirmación. Ejemplo: `TS_DATA_DIR=$(mktemp -d) cargo run -- --demo-approval multi --screenshot /tmp/aprobar.png`.
 - `TS_DATA_DIR=/ruta`: usa otra carpeta de datos.
 
 ## Créditos
