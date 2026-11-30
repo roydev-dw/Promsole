@@ -238,3 +238,39 @@ pub fn layers(p: &egui::Painter, r: Rect, color: Color32) {
     p.rect_filled(front, 2.0, fill);
     p.rect_stroke(front, 2.0, s, egui::StrokeKind::Inside);
 }
+
+/// Llave inglesa en contorno: cabeza redonda con boca en U (que la distingue
+/// de una lupa) y mango con punta redondeada, en diagonal.
+/// Aporte de @jonathanleivag (PR #1). La barra superior usa `gear`.
+#[allow(dead_code)]
+pub fn wrench(p: &egui::Painter, r: Rect, color: Color32) {
+    // Dibujado directamente en la caja que se pasa (16 px en la barra superior)
+    // para que tenga el mismo peso óptico que el icono de pestañas.
+    let c = r.center();
+    let head = pos2(c.x + 3.0, c.y - 3.0);
+    let rad = 4.0_f32;
+    let half = 1.5_f32; // media anchura de la boca y del mango
+    let len = 12.0_f32; // de centro de cabeza a centro de la punta del mango
+    let d = vec2(1.0, -1.0).normalized(); // eje hacia la boca (arriba-derecha)
+    let n = vec2(1.0, 1.0).normalized(); // perpendicular al eje
+    let off = (half / rad).asin().to_degrees();
+    let arc = |out: &mut Vec<egui::Pos2>, center: egui::Pos2, rad: f32, from: f32, to: f32| {
+        let steps = (((to - from).abs() / 12.0).ceil() as usize).max(2);
+        for i in 0..=steps {
+            let a = (from + (to - from) * i as f32 / steps as f32).to_radians();
+            out.push(center + vec2(a.cos(), a.sin()) * rad);
+        }
+    };
+    let mut pts = Vec::new();
+    // Cabeza, desde el borde de la boca hasta el mango (lado n).
+    arc(&mut pts, head, rad, -45.0 + off, 135.0 - off);
+    // Mango: lado n, punta semicircular y lado -n.
+    let tip = head - d * len;
+    arc(&mut pts, tip, half, 45.0, 225.0);
+    // Resto de la cabeza, del mango hasta el otro borde de la boca.
+    arc(&mut pts, head, rad, 135.0 + off, 315.0 - off);
+    // Boca en U hacia dentro de la cabeza.
+    pts.push(head - n * half + d * 0.5);
+    pts.push(head + n * half + d * 0.5);
+    p.add(egui::Shape::closed_line(pts, Stroke::new(STROKE, color)));
+}
