@@ -1,12 +1,25 @@
 //! Barra superior plana tipo winbar: semáforos, controles de vista,
 //! buscador con borde fino y avatar `[GP]`. Sin tarjetas ni sombras.
 
+use crate::widgets::TipExt;
 use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::app::{App, Overlay, SettingsPage};
 use crate::icons;
 use crate::widgets;
 
+/// Centro vertical de los semáforos de macOS medido en pantalla (2x): los
+/// círculos rojo/amarillo/verde miden ~11 pt y quedan a 10,5 pt del borde
+/// superior. winit 0.30 no permite moverlos (no hay API y objc2 sólo es
+/// dependencia transitiva), así que la barra se dimensiona para que su centro
+/// coincida con el de los botones: 2 × 16 = 32 pt.
+#[cfg(target_os = "macos")]
+pub const TRAFFIC_CENTER_Y: f32 = 16.0;
+
+#[cfg(target_os = "macos")]
+pub const HEIGHT: f32 = TRAFFIC_CENTER_Y * 2.0;
+/// Sin semáforos (Windows/Linux) la barra mantiene su altura holgada.
+#[cfg(not(target_os = "macos"))]
 pub const HEIGHT: f32 = 38.0;
 
 /// Holgura fija a la izquierda: en macOS deja sitio a los semáforos;
@@ -114,7 +127,7 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     );
     let search_resp = ui
         .interact(search, Id::new("title_search"), Sense::click())
-        .on_hover_text("Buscar sesiones, agentes, archivos…");
+        .tip("Buscar sesiones, agentes, archivos…");
 
     // Lado derecho: campanita e iniciales entre llaves (como una variable), en
     // el color de acento del tema. Hueco BTN_GAP entre ambos.
@@ -145,7 +158,7 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     }
     let avatar_resp = ui
         .interact(avatar, Id::new("title_avatar"), Sense::click())
-        .on_hover_text(&app.user_name);
+        .tip(&app.user_name);
     // Llaves un poco más tenues que las letras; todo en th.accent.
     let hovered = avatar_resp.hovered();
     let letters = if hovered { th.foreground } else { th.accent };
