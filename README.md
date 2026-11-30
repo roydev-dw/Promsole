@@ -20,14 +20,45 @@ Terminal moderna para macOS inspirada en Warp, con estilo Neovim: bloques de com
 ### macOS con Homebrew
 
 ```sh
-brew install --cask roydev-dw/tap/promsole
+brew tap roydev-dw/tap
+brew install --cask promsole
 ```
 
-El cask descarga el zip del release, instala `Promsole.app` y le quita la cuarentena para que puedas abrirla sin problemas. La app está firmada de forma ad-hoc, no con un certificado de Apple: si la descargas a mano, macOS puede pedirte que la abras desde «Configuración del sistema → Seguridad y privacidad».
+Si Homebrew avisa que el tap no es de confianza, ejecuta antes `brew trust roydev-dw/tap`. Para actualizar: `brew upgrade --cask promsole`.
 
-### Windows
+El cask descarga el zip del release, instala `Promsole.app` y le quita la cuarentena para que puedas abrirla sin problemas. La app está firmada de forma ad-hoc, no con un certificado de Apple: si la descargas a mano, macOS puede pedirte que la abras desde «Configuración del sistema → Privacidad y seguridad».
 
-Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://github.com/roydev-dw/Promsole/releases), descomprímelo y ejecuta `promsole.exe`. Como el instalador no está firmado, es posible que aparezca SmartScreen: elige **Más información → Ejecutar de todas formas**.
+### Windows con Scoop
+
+```powershell
+scoop bucket add promsole https://github.com/roydev-dw/scoop-bucket
+scoop install promsole
+```
+
+Para actualizar: `scoop update promsole`.
+
+### Windows con winget (pronto)
+
+```powershell
+winget install roydev-dw.Promsole
+```
+
+El paquete está en revisión en el catálogo de Microsoft.
+
+### npm, pnpm, yarn o bun (pronto, macOS y Windows)
+
+```sh
+pnpm add -g promsole   # o: npm i -g promsole
+promsole               # abre la app
+```
+
+El paquete descarga la app del release de GitHub. Con pnpm la descarga ocurre la primera vez que ejecutas `promsole`.
+
+### Windows a mano
+
+Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://github.com/roydev-dw/Promsole/releases), descomprímelo y ejecuta `promsole.exe`. Como la app no está firmada, es posible que aparezca SmartScreen: elige **Más información → Ejecutar de todas formas**.
+
+> El soporte de Windows es nuevo: si algo no funciona, abre un [issue](https://github.com/roydev-dw/Promsole/issues).
 
 ### Desde el código
 
