@@ -426,7 +426,10 @@ fn output_job(
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     job.wrap.break_anywhere = true;
-    let lines = buf.trimmed_lines();
+    // Sólo se maquetan las últimas líneas: un bloque de decenas de miles de
+    // líneas no puede armarse entero en cada cuadro.
+    let all = buf.trimmed_lines();
+    let lines = &all[crate::term::display_skip(all.len())..];
     for (li, line) in lines.iter().enumerate() {
         let mut start = 0;
         while start < line.len() {
@@ -600,9 +603,9 @@ fn draw_block(
     let out_empty = live
         .map(|b| b.is_empty())
         .unwrap_or_else(|| block.output.is_empty());
-    let dropped = live
-        .map(|b| b.dropped_lines())
-        .unwrap_or_else(|| block.output.dropped_lines());
+    let out_buf = live.unwrap_or(&block.output);
+    let dropped = out_buf.dropped_lines()
+        + crate::term::display_skip(out_buf.trimmed_lines().len());
 
     let gap = BLOCK_GAP;
     let mut h = pad_y + header_h;
@@ -688,7 +691,7 @@ fn draw_block(
             p.text(
                 pos2(rect.left() + PAD_X, y),
                 egui::Align2::LEFT_TOP,
-                format!("… {} líneas anteriores no conservadas", dropped),
+                format!("… {} líneas anteriores no se muestran", dropped),
                 small.clone(),
                 th.faint(),
             );

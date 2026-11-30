@@ -54,25 +54,28 @@ pub enum ThemeFilter {
 /// Espacio libre entre el contenido y la barra de scroll.
 const SCROLL_GAP: f32 = 16.0;
 
-/// El host se consulta una sola vez durante toda la sesión.
+/// El host se consulta una sola vez, en un hilo: la UI nunca espera a
+/// `hostname`. Mientras no llega, se muestra "localhost".
 fn host() -> String {
     static HOST: OnceLock<String> = OnceLock::new();
-    HOST.get_or_init(|| {
-        Command::new("hostname")
-            .arg("-s")
-            .output()
-            .ok()
-            .and_then(|o| {
-                if o.status.success() {
-                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if s.is_empty() { None } else { Some(s) }
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "localhost".to_string())
-    })
-    .clone()
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some(h) = HOST.get() {
+        return h.clone();
+    }
+    if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            let h = Command::new("hostname")
+                .arg("-s")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "localhost".to_string());
+            let _ = HOST.set(h);
+        });
+    }
+    "localhost".to_string()
 }
 
 /// Interruptor redondeado de 34x18 px. Apagado: pista mezcla de surface y

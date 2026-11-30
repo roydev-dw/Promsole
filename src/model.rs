@@ -288,11 +288,11 @@ impl Pane {
 
     /// Handle everything the shell sent since the last frame. Returns true when
     /// something changed that should be saved.
-    pub fn pump(&mut self) -> bool {
+    pub fn pump(&mut self, deadline: std::time::Instant) -> bool {
         let Some(shell) = self.shell.as_mut() else {
             return false;
         };
-        if !shell.poll() {
+        if !shell.poll(deadline) {
             return false;
         }
         let markers = std::mem::take(&mut shell.stream.markers);

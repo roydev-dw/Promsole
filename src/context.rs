@@ -203,6 +203,8 @@ fn apply_branch_pick(app: &mut App, ctx: &egui::Context, branch: String) {
             let ctx_bg = ctx.clone();
             std::thread::spawn(move || {
                 let outcome = std::process::Command::new("git")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env("GIT_OPTIONAL_LOCKS", "0")
                     .arg("-C")
                     .arg(&cwd)
                     .arg("checkout")
@@ -1347,7 +1349,10 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
     let th = app.theme.clone();
     let running = picker_running(ctx);
     let note = running.then_some("Se cambiará sin interrumpir el programa");
-    let all = crate::git::branches(&cwd);
+    let all = {
+        let c = ctx.clone();
+        crate::git::branches_cached(&cwd, move || c.request_repaint())
+    };
     let q = query.to_lowercase();
     let items: Vec<String> = all.into_iter().filter(|b| b.to_lowercase().contains(&q)).collect();
     let (area, w, h, _) = popup(

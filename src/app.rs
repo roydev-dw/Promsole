@@ -309,6 +309,9 @@ pub struct App {
     pub frames: u32,
 }
 
+/// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
+const PUMP_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
+
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -1544,14 +1547,18 @@ impl App {
         let mut finished_panes: Vec<PaneId> = Vec::new();
         let mut exited_panes: Vec<PaneId> = Vec::new();
         let mut changed = false;
+        // Presupuesto total por cuadro entre todos los paneles.
+        let deadline = std::time::Instant::now() + PUMP_FRAME_BUDGET;
+        let mut backlog = false;
         for p in self.panes.values_mut() {
             let before = p.blocks.len();
             let pid = p.id;
             let was_alive = p.alive();
             let started_ok = p.shell_started && p.spawn_error.is_none();
-            if p.pump() {
+            if p.pump(deadline) {
                 changed = true;
             }
+            backlog |= p.shell.as_ref().is_some_and(|s| s.backlog);
             if should_close_on_shell_exit(
                 was_alive,
                 p.alive(),
@@ -1566,6 +1573,10 @@ impl App {
                     finished_panes.push(pid);
                 }
             }
+        }
+        if backlog {
+            // Quedó salida por procesar: seguir en el siguiente cuadro.
+            ctx.request_repaint();
         }
         for (c, code) in finished {
             self.update_history_exit(&c, code);

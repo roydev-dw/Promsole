@@ -4,7 +4,8 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -209,9 +210,26 @@ pub fn user_shell() -> String {
     "powershell.exe".into()
 }
 
+/// Tiempo máximo que `poll` dedica a un panel en un cuadro.
+pub const POLL_TIME_BUDGET: Duration = Duration::from_millis(8);
+/// Bytes máximos que `poll` procesa para un panel en un cuadro.
+pub const POLL_BYTE_BUDGET: usize = 256 * 1024;
+/// Trozos de salida (de hasta 64 KB) que el hilo lector puede dejar en cola
+/// antes de bloquearse; así el pty aplica contrapresión al programa.
+const READ_QUEUE_CHUNKS: usize = 64;
+
+/// ¿Se sigue procesando salida este cuadro? Función pura: sólo mientras no se
+/// agote ni el tiempo ni el presupuesto de bytes (lo que ocurra primero).
+pub fn keep_polling(elapsed: Duration, bytes: usize, time: Duration, max_bytes: usize) -> bool {
+    elapsed < time && bytes < max_bytes
+}
+
 pub struct Shell {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Canal hacia el hilo que escribe en el pty: la UI nunca bloquea.
+    write_tx: Sender<Vec<u8>>,
+    /// Quedó salida sin procesar por agotar el presupuesto del cuadro.
+    pub backlog: bool,
     child: Box<dyn Child + Send + Sync>,
     rx: Receiver<Vec<u8>>,
     parser: vte::Parser,
@@ -275,7 +293,19 @@ impl Shell {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(READ_QUEUE_CHUNKS);
+        // Escritura en un hilo aparte: `write_all` bloquea si el programa no
+        // lee su entrada. El hilo termina cuando se suelta `write_tx` (al
+        // cerrar el shell) o cuando el pty ya no acepta escrituras.
+        let (write_tx, write_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let mut writer = writer;
+        std::thread::spawn(move || {
+            while let Ok(bytes) = write_rx.recv() {
+                if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        });
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
@@ -295,7 +325,8 @@ impl Shell {
         stream.set_rows(rows);
         Ok(Self {
             master: pair.master,
-            writer,
+            write_tx,
+            backlog: false,
             child,
             rx,
             parser: vte::Parser::new(),
@@ -310,8 +341,7 @@ impl Shell {
 
     pub fn write(&mut self, bytes: &[u8]) {
         if self.alive {
-            let _ = self.writer.write_all(bytes);
-            let _ = self.writer.flush();
+            let _ = self.write_tx.send(bytes.to_vec());
         }
     }
 
@@ -328,20 +358,30 @@ impl Shell {
         self.screen.set_size(nz(rows), nz(cols));
     }
 
-    /// Parse whatever the shell sent. Returns true if anything arrived.
-    pub fn poll(&mut self) -> bool {
+    /// Parse whatever the shell sent, sin pasar de `POLL_TIME_BUDGET`,
+    /// `POLL_BYTE_BUDGET` ni `deadline`. Si queda salida, `backlog` queda en
+    /// true para que quien llama pida otro cuadro. Devuelve true si llegó algo.
+    pub fn poll(&mut self, deadline: Instant) -> bool {
         let mut any = false;
-        let mut budget: usize = 4 * 1024 * 1024;
+        let start = Instant::now();
+        // Piso de 1 ms: un panel nunca se queda sin atender por el tope global.
+        let time = POLL_TIME_BUDGET
+            .min(deadline.saturating_duration_since(start))
+            .max(Duration::from_millis(1));
+        let mut bytes_done: usize = 0;
+        self.backlog = false;
         loop {
+            if !keep_polling(start.elapsed(), bytes_done, time, POLL_BYTE_BUDGET) {
+                // Puede que no quede nada; `backlog` se afina con try_recv abajo.
+                self.backlog = true;
+                break;
+            }
             match self.rx.try_recv() {
                 Ok(bytes) => {
                     any = true;
                     self.screen.process(&bytes);
                     self.parser.advance(&mut Performer { s: &mut self.stream }, &bytes);
-                    budget = budget.saturating_sub(bytes.len());
-                    if budget == 0 {
-                        break;
-                    }
+                    bytes_done += bytes.len();
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -380,6 +420,16 @@ fn nz(v: u16) -> NonZeroU16 {
 mod tests {
     use super::*;
     use crate::term::Marker;
+
+    #[test]
+    fn keep_polling_corta_por_tiempo_o_por_bytes() {
+        let t = Duration::from_millis(8);
+        assert!(keep_polling(Duration::ZERO, 0, t, 1000));
+        assert!(keep_polling(Duration::from_millis(7), 999, t, 1000));
+        assert!(!keep_polling(Duration::from_millis(8), 0, t, 1000), "tiempo agotado");
+        assert!(!keep_polling(Duration::ZERO, 1000, t, 1000), "bytes agotados");
+        assert!(!keep_polling(Duration::from_millis(20), 5000, t, 1000));
+    }
 
     #[test]
     fn powershell_integration_usa_las_mismas_secuencias_que_el_hook_de_zsh() {

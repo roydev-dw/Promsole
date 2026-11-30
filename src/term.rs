@@ -53,6 +53,18 @@ fn is_default_style(s: &Style) -> bool {
 
 /// Upper bound of lines kept per block.
 pub const MAX_BLOCK_LINES: usize = 20_000;
+/// Holgura antes de recortar: quitar la cabecera de un `Vec` de 20 000 líneas
+/// por cada línea nueva costaba O(n) por línea (congelaba la UI con salidas
+/// enormes). Se recorta de golpe cuando se pasa por esta holgura.
+const TRIM_SLACK: usize = 1_000;
+/// Líneas de un bloque que se maquetan y dibujan como máximo. El resto sigue
+/// en el buffer (para copiar) pero no se maqueta.
+pub const DISPLAY_MAX_LINES: usize = 2_000;
+
+/// Cuántas líneas iniciales de `total` se omiten al dibujar. Función pura.
+pub fn display_skip(total: usize) -> usize {
+    total.saturating_sub(DISPLAY_MAX_LINES)
+}
 
 /// The output of one block: lines of styled cells with a cursor so that
 /// carriage returns, erase-line and simple cursor moves (progress bars) work.
@@ -187,7 +199,7 @@ impl OutputBuffer {
         while self.lines.len() <= self.row {
             self.lines.push(Vec::new());
         }
-        if self.lines.len() > MAX_BLOCK_LINES {
+        if self.lines.len() > MAX_BLOCK_LINES + TRIM_SLACK {
             let extra = self.lines.len() - MAX_BLOCK_LINES;
             self.lines.drain(0..extra);
             self.row = self.row.saturating_sub(extra);
@@ -489,15 +501,25 @@ mod tests {
     #[test]
     fn cap_and_dropped_still_work() {
         let mut bytes = Vec::new();
-        for i in 1..=(MAX_BLOCK_LINES + 5) {
+        let total = MAX_BLOCK_LINES + TRIM_SLACK + 5;
+        for i in 1..=total {
             if i > 1 {
                 bytes.push(b'\n');
             }
             bytes.extend_from_slice(format!("x{i}").as_bytes());
         }
         let b = run(&bytes, 20);
-        assert_eq!(b.lines.len(), MAX_BLOCK_LINES);
-        assert_eq!(b.dropped_lines(), 5);
+        assert_eq!(b.lines.len(), MAX_BLOCK_LINES + 4, "recorta de golpe hasta el límite");
+        assert_eq!(b.dropped_lines() + b.lines.len(), total);
+        assert!(b.lines.len() <= MAX_BLOCK_LINES + TRIM_SLACK);
+    }
+
+    #[test]
+    fn display_skip_limita_lo_que_se_maqueta() {
+        assert_eq!(display_skip(0), 0);
+        assert_eq!(display_skip(DISPLAY_MAX_LINES), 0);
+        assert_eq!(display_skip(DISPLAY_MAX_LINES + 7), 7);
+        assert_eq!(display_skip(20_000), 20_000 - DISPLAY_MAX_LINES);
     }
 }
 
