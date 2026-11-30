@@ -1,12 +1,12 @@
 {
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Terminal moderna inspirada en Warp con estilo Neovim",
   "homepage": "https://github.com/roydev-dw/Promsole",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/roydev-dw/Promsole/releases/download/v0.1.5/Promsole-0.1.5-windows-x64.zip",
-      "hash": "a1576f4cbd7b434ebc325b6ac58ef19ed0854bb9ec5fa091f346e9bf6bd27a88"
+      "url": "https://github.com/roydev-dw/Promsole/releases/download/v0.1.6/Promsole-0.1.6-windows-x64.zip",
+      "hash": "bbe681046aace7807abaeb42addc1047f1281e47609768ce3c3375f6d377352a"
     }
   },
   "bin": "promsole.exe",
