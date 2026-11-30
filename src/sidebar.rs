@@ -215,6 +215,27 @@ fn icon_button(
     resp.clicked()
 }
 
+/// Fila de un menú flotante: icono a la izquierda, texto y atajo a la derecha.
+fn menu_row(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    label: &str,
+    shortcut: Option<&str>,
+    icon: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, th.surface2());
+    }
+    let font = FontId::proportional(13.0);
+    icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(16.0, 16.0)), th.foreground);
+    ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), th.foreground);
+    if let Some(sc) = shortcut {
+        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, sc, font, th.muted());
+    }
+    resp.clicked()
+}
+
 fn draw_split(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
     let s = Stroke::new(1.5, color);
@@ -395,8 +416,32 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.add_space(gap);
                 let plus = ui.allocate_exact_size(vec2(BTN, 26.0), Sense::hover()).0;
-                if icon_button(ui, &th, Id::new("sidebar_new_tab"), plus, "Nueva pestaña (⌘T)", icons::plus) {
-                    app.new_tab(&ctx, None);
+                let presp = ui.interact(plus, Id::new("sidebar_new_menu"), Sense::click());
+                if presp.hovered() || egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&presp)) {
+                    ui.painter().rect_filled(plus, 5.0, th.surface2());
+                }
+                let pcolor = if presp.hovered() { th.foreground } else { th.muted() };
+                icons::plus(ui.painter(), plus, pcolor);
+                if app.debug_new_menu && app.frames >= 60 {
+                    app.debug_new_menu = false;
+                    egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&presp));
+                }
+                let mut choice: Option<bool> = None; // Some(false) = pestaña, Some(true) = workspace
+                egui::Popup::menu(&presp).width(220.0).show(|ui| {
+                    ui.set_min_width(220.0);
+                    if menu_row(ui, &th, "Nueva pestaña", Some(&widgets::shortcut_label("⌘T")), icons::plus) {
+                        choice = Some(false);
+                        ui.close();
+                    }
+                    if menu_row(ui, &th, "Nuevo workspace", None, icons::layers) {
+                        choice = Some(true);
+                        ui.close();
+                    }
+                });
+                match choice {
+                    Some(false) => app.new_tab(&ctx, None),
+                    Some(true) => app.new_workspace(&ctx),
+                    None => {}
                 }
             });
             app.tab_filter = tab_filter;
@@ -522,7 +567,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let changes_right = rect.right() - 10.0;
                     // El contador del workspace va en la fila del título, en
                     // muted y alineado a la derecha, sin tapar la × (22 px).
-                    let badge = if is_ws { Some(format!("{} pestañas", row.tab_ids.len())) } else { None };
+                    let badge = if is_ws { Some(if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) }) } else { None };
                     let badge_right = rect.right() - 34.0;
                     let badge_w = badge.as_ref().map(|b| {
                         ui.painter().layout_no_wrap(b.clone(), path_font.clone(), th.muted()).size().x + 8.0

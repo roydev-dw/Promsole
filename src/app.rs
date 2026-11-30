@@ -302,6 +302,8 @@ pub struct App {
     pub picker_opened_frame: u32,
     /// Bandera de depuración: abre un selector tras 60 cuadros.
     debug_picker: Option<PickerKind>,
+    /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
+    pub debug_new_menu: bool,
     pub frames: u32,
 }
 
@@ -380,6 +382,7 @@ impl App {
             picker_rect: None,
             picker_opened_frame: 0,
             debug_picker,
+            debug_new_menu: false,
             frames: 0,
         };
         app.apply_style(&cc.egui_ctx);
@@ -615,6 +618,22 @@ impl App {
         }
         self.focus_input = true;
         self.dirty = true;
+    }
+
+    /// Crea una pestaña nueva (mismo directorio que la activa) dentro de un
+    /// workspace nuevo "Espacio N" y lo activa.
+    pub fn new_workspace(&mut self, ctx: &egui::Context) {
+        let cwd = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| self.panes.get(&t.focused))
+            .map(|p| p.cwd.clone());
+        self.new_tab_in(ctx, cwd, None);
+        if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.workspaces = crate::workspaces::create_with_tab(&self.workspaces, id);
+        }
+        self.settings_selected = false;
+        self.mark_dirty();
     }
 
     fn restore_node(
@@ -875,6 +894,20 @@ impl App {
                 self.close_tab(i, ctx);
             }
         }
+        self.mark_dirty();
+    }
+
+    /// Modo de depuración: una pestaña extra en un workspace de una sola pestaña.
+    pub fn demo_workspace_single(&mut self, ctx: &egui::Context) {
+        while self.tabs.len() < 2 {
+            self.new_tab(ctx, None);
+        }
+        if self.workspaces.is_empty() {
+            let id = self.tabs[self.tabs.len() - 1].id;
+            self.workspaces = crate::workspaces::create_with_tab(&[], id);
+        }
+        self.active = self.tabs.len() - 1;
+        self.settings_selected = false;
         self.mark_dirty();
     }
 

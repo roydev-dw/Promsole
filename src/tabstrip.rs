@@ -1,6 +1,8 @@
 //! Fila de pestañas de un workspace, estilo tabline de Neovim: arriba del
 //! área principal (a la derecha de la barra lateral), bajo la barra de título.
-//! Sólo se muestra cuando la pestaña activa pertenece a un workspace.
+//! Se muestra siempre que la pestaña activa pertenece a un workspace (aunque
+//! tenga una sola pestaña). Pestañas tipo "carpeta": la activa se funde con el
+//! contenido y la línea base corre a todo el ancho salvo bajo ella.
 
 use egui::{Align2, Id, Rect, Sense, Stroke, vec2};
 
@@ -10,9 +12,13 @@ use crate::theme;
 use crate::widgets;
 use crate::workspaces;
 
-/// Alto de la fila: ~1.8 celdas de terminal.
-pub const HEIGHT: f32 = 30.0;
-const PLUS_W: f32 = 30.0;
+/// Alto de la fila.
+pub const HEIGHT: f32 = 34.0;
+const PLUS_W: f32 = 28.0;
+/// Radio de las esquinas superiores de las pestañas.
+const RADIUS: f32 = 6.0;
+/// Aire sobre las pestañas.
+const TOP_GAP: f32 = 4.0;
 const PAD_X: f32 = 12.0;
 const GAP: f32 = 8.0;
 const ICON_W: f32 = 16.0;
@@ -63,7 +69,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         })
         .collect();
     // Si no caben todas, se reparten el espacio disponible sin bajar de MIN_W.
-    let budget = (strip.width() - PLUS_W - 8.0).max(0.0);
+    let budget = (strip.width() - PLUS_W - 16.0).max(0.0);
     let sum: f32 = widths.iter().sum();
     if sum > budget && sum > 0.0 {
         let factor = budget / sum;
@@ -73,11 +79,11 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     }
 
     let mut rects = Vec::with_capacity(ids.len());
-    let mut x = strip.left();
+    let mut x = strip.left() + 8.0;
     for &w in &widths {
-        rects.push(Rect::from_min_size(
-            egui::pos2(x, strip.top() + 2.0),
-            vec2(w, HEIGHT - 4.0),
+        rects.push(Rect::from_min_max(
+            egui::pos2(x, strip.top() + TOP_GAP),
+            egui::pos2(x + w, strip.bottom()),
         ));
         x += w;
     }
@@ -86,8 +92,8 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
 
     let p = ui.painter();
     p.rect_filled(strip, 0.0, theme::mix(th.surface(), th.background, 0.35));
-    // El borde inferior se interrumpe bajo la pestaña activa: allí lo
-    // reemplaza la línea de acento (no se dibuja dos veces).
+    // Línea base a todo el ancho, salvo bajo la pestaña activa (se funde con
+    // el contenido).
     let border = Stroke::new(1.0, th.border());
     let border_y = strip.bottom() - 0.5;
     match active_rect {
@@ -100,30 +106,31 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         }
     }
 
-    for (i, (&id, tr)) in ids.iter().zip(rects.iter()).enumerate() {
-        let resp = ui.interact(*tr, Id::new(("strip_tab", id)), Sense::click());
-        let hovered = ui.rect_contains_pointer(*tr);
+    let top_round = egui::CornerRadius { nw: RADIUS as u8, ne: RADIUS as u8, sw: 0, se: 0 };
+    for (i, (&id, &tr)) in ids.iter().zip(rects.iter()).enumerate() {
+        let resp = ui.interact(tr, Id::new(("strip_tab", id)), Sense::click());
+        let hovered = ui.rect_contains_pointer(tr);
         let active = Some(id) == active_id;
-        let fill = if active {
-            theme::mix(th.surface(), th.foreground, 0.12)
-        } else if hovered {
-            theme::mix(th.surface(), th.foreground, 0.06)
-        } else {
-            theme::mix(th.surface(), th.background, 0.20)
-        };
-        p.rect_filled(*tr, 0.0, fill);
         if active {
-            p.hline(
-                egui::Rangef::new(tr.left(), tr.right()),
-                strip.bottom() - 0.5,
-                Stroke::new(2.0, th.accent),
-            );
-        } else if i + 1 < ids.len() {
-            p.vline(
-                tr.right(),
-                egui::Rangef::new(tr.top() + 6.0, tr.bottom() - 6.0),
-                border,
-            );
+            // Fondo = fondo del panel; borde 1 px arriba/izquierda/derecha.
+            p.rect_filled(tr, top_round, th.background);
+            let l = tr.left() + 0.5;
+            let r = tr.right() - 0.5;
+            let t = tr.top() + 0.5;
+            let mut pts = vec![egui::pos2(l, tr.bottom())];
+            let steps = 6;
+            for k in 0..=steps {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
+                pts.push(egui::pos2(l + RADIUS - RADIUS * a.cos(), t + RADIUS - RADIUS * a.sin()));
+            }
+            for k in 0..=steps {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
+                pts.push(egui::pos2(r - RADIUS + RADIUS * a.sin(), t + RADIUS - RADIUS * a.cos()));
+            }
+            pts.push(egui::pos2(r, tr.bottom()));
+            p.add(egui::Shape::line(pts, border));
+        } else if hovered {
+            p.rect_filled(tr, top_round, theme::mix(th.surface(), th.foreground, 0.06));
         }
 
         let color = if active { th.foreground } else { th.muted() };
@@ -167,9 +174,9 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         }
     }
 
-    let plus_rect = Rect::from_min_size(
-        egui::pos2(strip.left() + x + 4.0, strip.top() + 3.0),
-        vec2(PLUS_W - 8.0, HEIGHT - 8.0),
+    let plus_rect = Rect::from_center_size(
+        egui::pos2(x + 4.0 + (PLUS_W - 4.0) * 0.5, strip.top() + TOP_GAP + (HEIGHT - TOP_GAP - 1.0) * 0.5),
+        vec2(PLUS_W - 4.0, PLUS_W - 4.0),
     );
     let presp = ui.interact(plus_rect, Id::new("strip_plus"), Sense::click());
     if presp.hovered() {

@@ -79,6 +79,8 @@ cargo test
 - `--settings-scroll N` (o `TS_SETTINGS_SCROLL=N`): fija el desplazamiento vertical inicial, en píxeles, del ScrollArea de Configuración (sólo en el primer cuadro). Ejemplo: `TS_DATA_DIR=/tmp/st ./target/release/promsole --open-settings apariencia --settings-scroll 2000 --screenshot /tmp/st/texto.png`.
 - `--split`: divide la pestaña inicial hacia la derecha al arrancar (útil con `--screenshot`).
 - `--demo-workspace`: crea 3 pestañas y agrupa las 2 últimas en un workspace «Espacio 1» activo. Ejemplo: `TS_DATA_DIR=/tmp/wsdemo ./target/release/promsole --demo-workspace --screenshot /tmp/wsdemo/ws.png`. Si ya hay workspaces guardados en esa carpeta de datos, no los duplica.
+- `--demo-workspace-single`: crea 2 pestañas y deja la última sola en un workspace «Espacio 1» activo (un workspace puede tener una sola pestaña). Ejemplo: `TS_DATA_DIR=/tmp/wsone ./target/release/promsole --demo-workspace-single --screenshot /tmp/wsone/ws.png`.
+- `--open-new-menu`: abre el menú del botón + de la barra lateral («Nueva pestaña» / «Nuevo workspace») después de unos 60 cuadros (con `--screenshot` se ve en la imagen).
 - `TS_DATA_DIR=/ruta`: usa otra carpeta de datos.
 
 ## Créditos

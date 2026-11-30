@@ -40,6 +40,11 @@ fn main() -> eframe::Result<()> {
     // Modo de depuración: 3 pestañas con las 2 últimas en un workspace activo.
     let demo_workspace = args.iter().any(|a| a == "--demo-workspace");
 
+    // Modo de depuración: workspace con una sola pestaña.
+    let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
+    // Modo de depuración: abre el menú del + de la barra lateral.
+    let open_new_menu = args.iter().any(|a| a == "--open-new-menu");
+
     let debug_picker = args
         .iter()
         .position(|a| a == "--open-picker")
@@ -139,6 +144,10 @@ fn main() -> eframe::Result<()> {
             if demo_workspace {
                 app.demo_workspace(&cc.egui_ctx);
             }
+            if demo_workspace_single {
+                app.demo_workspace_single(&cc.egui_ctx);
+            }
+            app.debug_new_menu = open_new_menu;
             if let Some(page) = open_settings {
                 app.open_settings(page);
             }
