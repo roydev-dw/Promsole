@@ -6,7 +6,7 @@ Para instalarlo:
 
 ```powershell
 scoop bucket add promsole https://github.com/roydev-dw/scoop-bucket
-scoop install promsole
+scoop install promsole/promsole
 ```
 
 Para actualizarlo después:

@@ -1,6 +1,6 @@
 {
   "name": "promsole",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Terminal moderna inspirada en Warp con estilo Neovim (app de escritorio para macOS y Windows)",
   "license": "MIT",
   "repository": {
