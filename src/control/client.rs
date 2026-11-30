@@ -7,8 +7,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-pub const SKILL: &str = include_str!("../../skills/promsole/SKILL.md");
-
 const READ_TIMEOUT: Duration = Duration::from_secs(130);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSED: &str = "Promsole no está abierto";
@@ -62,13 +60,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     let req = match cmd {
         CtlCommand::InstallSkill => {
-            let path = home.join(".claude").join("skills").join("promsole").join("SKILL.md");
-            let res = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|_| std::fs::write(&path, SKILL));
-            return match res {
-                Ok(()) => {
+            return match super::skill::install(&home) {
+                Ok(path) => {
                     println!("{}", path.display());
                     0
                 }

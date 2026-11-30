@@ -899,6 +899,8 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         |ui| switch(ui, th, &mut s.resume_claude, Id::new("set_resume_claude")),
     );
 
+    claude_skill(ui, app, th);
+
     section_heading(ui, th, "Entrada");
 
     row(
@@ -962,6 +964,85 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
             RichText::new("Borra todo el historial. No se vuelve a importar de zsh/bash al limpiar; apaga y enciende la opción si quieres traerlo de nuevo.")
                 .font(inter(app, -1.0))
                 .color(th.muted()),
+        );
+    }
+}
+
+/// Sección "Claude Code": estado de la skill de Promsole y botón para
+/// instalarla o actualizarla. El estado se relee del disco cada 2 s como
+/// mucho, así refleja también una instalación hecha desde `ctl install-skill`.
+fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
+    use crate::control::skill::{self, SkillStatus};
+
+    section_heading(ui, th, "Claude Code");
+    let Some(home) = dirs::home_dir() else {
+        ui.label(
+            RichText::new("No se encontró la carpeta de usuario, así que no se puede instalar la skill.")
+                .font(inter(app, -1.0))
+                .color(th.muted()),
+        );
+        return;
+    };
+
+    let ctx = ui.ctx().clone();
+    let now = ui.input(|i| i.time);
+    let status_id = Id::new("claude_skill_status");
+    let msg_id = Id::new("claude_skill_msg");
+    let cached: Option<(f64, SkillStatus)> = ctx.data_mut(|d| d.get_temp(status_id));
+    let mut status = match cached {
+        Some((t, st)) if now - t < 2.0 => st,
+        _ => {
+            let st = skill::status(&home);
+            ctx.data_mut(|d| d.insert_temp(status_id, (now, st)));
+            st
+        }
+    };
+
+    let state = match status {
+        SkillStatus::Missing => "Todavía no está instalada.",
+        SkillStatus::Outdated => "La instalada es de otra versión de Promsole; actualízala.",
+        SkillStatus::Installed => "Instalada en ~/.claude/skills/promsole.",
+    };
+    let desc = format!(
+        "Permite que Claude Code abra pestañas, levante servidores y prepare workspaces en Promsole. Cada acción la apruebas aquí. {state}"
+    );
+    let label = match status {
+        SkillStatus::Missing => "Instalar",
+        SkillStatus::Outdated => "Actualizar",
+        SkillStatus::Installed => "Reinstalar",
+    };
+    let color = if status == SkillStatus::Installed { th.foreground } else { th.accent };
+    let mut clicked = false;
+    row_with_desc(ui, app, th, "Skill de Promsole para Claude Code", &desc, |ui| {
+        clicked = settings_button(ui, th, inter(app, 0.0), label, color, Id::new("install_skill"));
+    });
+
+    if clicked {
+        let msg: (bool, String) = match skill::install(&home) {
+            Ok(_) => {
+                status = SkillStatus::Installed;
+                (
+                    true,
+                    "Lista. Abre claude en una pestaña de Promsole y pídele, por ejemplo, que te prepare un workspace."
+                        .to_string(),
+                )
+            }
+            Err(e) => {
+                status = skill::status(&home);
+                (false, format!("No se pudo instalar la skill: {e}"))
+            }
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(status_id, (now, status));
+            d.insert_temp(msg_id, msg);
+        });
+    }
+    if let Some((ok, msg)) = ctx.data_mut(|d| d.get_temp::<(bool, String)>(msg_id)) {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(msg)
+                .font(inter(app, -1.0))
+                .color(if ok { th.muted() } else { th.error() }),
         );
     }
 }
