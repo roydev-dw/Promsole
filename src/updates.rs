@@ -19,6 +19,7 @@ const API_URL: &str = "https://api.github.com/repos/roydev-dw/Promsole/releases/
 const RELEASES_URL: &str = "https://github.com/roydev-dw/Promsole/releases";
 const DAY_SECS: i64 = 24 * 60 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
+const DISK_POLL: Duration = Duration::from_secs(5);
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(60 * 60);
 
 // ------------------------------------------------------------ versiones
@@ -45,6 +46,55 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
         (Some(l), Some(c)) => l > c,
         _ => false,
     }
+}
+
+// ------------------------------------------- versión instalada en disco
+
+/// Extrae `CFBundleShortVersionString` del texto de un Info.plist XML.
+pub fn plist_version(text: &str) -> Option<String> {
+    let after = text.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    let v = after[start..end].trim();
+    parse_version(v)?;
+    Some(v.to_string())
+}
+
+/// Si la versión en disco es más nueva que la que corre, la devuelve.
+pub fn restart_decision(disk: Option<&str>, running: &str) -> Option<String> {
+    let d = disk?;
+    is_newer(d, running).then(|| d.to_string())
+}
+
+/// Directorio `.app` de la app en ejecución (solo macOS).
+pub fn bundle_path() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+}
+
+/// Versión del bundle que hay ahora en disco (puede ser más nueva que la que corre).
+pub fn disk_version() -> Option<String> {
+    let plist = bundle_path()?.join("Contents/Info.plist");
+    plist_version(&std::fs::read_to_string(plist).ok()?)
+}
+
+/// Relanza la app desacoplada (tras 1 s) abriendo una instancia nueva.
+pub fn spawn_relaunch() -> bool {
+    let Some(app) = bundle_path() else { return false };
+    let path = app.to_string_lossy().replace('\'', "'\\''");
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("sleep 1; open -n '{path}'"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 // ------------------------------------------------------------ release
@@ -214,6 +264,16 @@ pub struct State {
     rx: Option<Receiver<Result<Release, String>>>,
     manual: bool,
     backoff_until: Option<Instant>,
+    /// Versión ya instalada en disco, pendiente de reiniciar para usarla.
+    pub restart_pending: Option<String>,
+    pub restart_dismissed: bool,
+    /// Se revisa el bundle en disco cada ~5 s (tras pulsar Actualizar).
+    pub watching: bool,
+    /// `--fake-restart`: el botón se muestra aunque no haya bundle.
+    pub fake_restart: bool,
+    /// `--auto-restart-test`: reinicia solo al detectar la versión nueva.
+    pub auto_restart: bool,
+    last_disk_check: Option<Instant>,
 }
 
 fn now_secs() -> i64 {
@@ -239,6 +299,31 @@ impl State {
             rx: None,
             manual: false,
             backoff_until: None,
+            restart_pending: None,
+            restart_dismissed: false,
+            watching: false,
+            fake_restart: false,
+            auto_restart: false,
+            last_disk_check: None,
+        }
+    }
+
+    pub fn set_fake_restart(&mut self, version: String) {
+        self.restart_pending = Some(version);
+        self.fake_restart = true;
+    }
+
+    /// Se puede relanzar la app (bundle de macOS, o simulación).
+    pub fn can_restart(&self) -> bool {
+        bundle_path().is_some() || (self.fake_restart && cfg!(target_os = "macos"))
+    }
+
+    fn check_disk(&mut self) {
+        self.last_disk_check = Some(Instant::now());
+        if let Some(v) = restart_decision(disk_version().as_deref(), CURRENT) {
+            self.restart_pending = Some(v);
+            self.restart_dismissed = false;
+            self.watching = false;
         }
     }
 
@@ -293,6 +378,10 @@ impl State {
     }
 
     pub fn dismiss(&mut self) {
+        if self.restart_pending.is_some() {
+            self.restart_dismissed = true;
+            return;
+        }
         if let Some(r) = &self.available {
             self.dismissed = r.version.clone();
         }
@@ -378,6 +467,13 @@ impl State {
         {
             self.spawn(ctx);
         }
+        if self.watching && self.restart_pending.is_none() {
+            let due = self.last_disk_check.is_none_or(|t| t.elapsed() >= DISK_POLL);
+            if due {
+                self.check_disk();
+            }
+            ctx.request_repaint_after(DISK_POLL);
+        }
         // Despierta de vez en cuando aunque la app esté quieta.
         ctx.request_repaint_after(Duration::from_secs(30));
     }
@@ -386,6 +482,7 @@ impl State {
 // ------------------------------------------------------------ aviso
 
 enum Click {
+    Restart,
     Update,
     Notes,
     Dismiss,
@@ -428,7 +525,13 @@ fn pill(
 /// Dibuja el aviso flotante abajo a la derecha del área de bloques, sobre el
 /// separador del input.
 pub fn toast(app: &mut App, ctx: &egui::Context) {
-    let Some(rel) = app.updates.visible().cloned() else { return };
+    let restart = app.updates.restart_pending.clone().filter(|_| !app.updates.restart_dismissed);
+    let rel = match (&restart, app.updates.visible().cloned()) {
+        (Some(v), _) => Release { version: v.clone(), url: RELEASES_URL.into(), notes: String::new() },
+        (None, Some(r)) => r,
+        (None, None) => return,
+    };
+    let can_restart = app.updates.can_restart();
     let started = app.updates.update_started;
     let th = app.theme.clone();
     const MARGIN: f32 = 16.0;
@@ -438,14 +541,30 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
     let width = 340.0_f32.min((app.main_rect.width() - 2.0 * MARGIN).max(200.0));
     let title_font = app.ui_bold(0.0);
     let sub_font = app.ui_font(-1.0);
-    let title = format!("Promsole {} disponible", rel.version);
-    let sub = if started {
+    let title = if restart.is_some() {
+        format!("Promsole {} instalada", rel.version)
+    } else {
+        format!("Promsole {} disponible", rel.version)
+    };
+    let sub = if restart.is_some() {
+        if can_restart {
+            "Reinicia para usar la versión nueva.".to_string()
+        } else {
+            "Cierra y vuelve a abrir Promsole para terminar.".to_string()
+        }
+    } else if started {
         "Cuando termine, cierra y vuelve a abrir Promsole".to_string()
     } else {
         format!("Tienes la versión {CURRENT}")
     };
     let inner_w = width - PAD * 2.0;
-    let labels: Vec<(&str, bool, &str, Click)> = if started {
+    let labels: Vec<(&str, bool, &str, Click)> = if restart.is_some() {
+        if can_restart {
+            vec![("Reiniciar ahora", true, "restart", Click::Restart), ("Más tarde", false, "later", Click::Dismiss)]
+        } else {
+            vec![("Cerrar", false, "later", Click::Dismiss)]
+        }
+    } else if started {
         vec![("Ver novedades", false, "notes", Click::Notes), ("Cerrar", false, "later", Click::Dismiss)]
     } else {
         vec![
@@ -520,6 +639,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
             }
         });
     match click {
+        Some(Click::Restart) => app.restart_now(ctx),
         Some(Click::Update) => app.start_update(ctx),
         Some(Click::Notes) => open_url(&rel.url),
         Some(Click::Dismiss) => app.updates.dismiss(),
@@ -565,6 +685,7 @@ pub fn clean_notes(body: &str, max: usize) -> Vec<String> {
 }
 
 enum BellClick {
+    Restart,
     Update,
     Notes,
     Check,
@@ -586,6 +707,8 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
     let title_font = app.ui_bold(0.0);
     let sub_font = app.ui_font(-1.0);
     let pending = app.updates.pending().cloned();
+    let restart = app.updates.restart_pending.clone();
+    let can_restart = app.updates.can_restart();
     let started = app.updates.update_started;
     let checking = app.updates.checking();
     let enabled = app.settings.check_updates;
@@ -599,7 +722,15 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
         let mut add = |t: &str, font: &egui::FontId, c: Color32, gap: f32| {
             texts.push((f.layout(t.to_string(), font.clone(), c, inner_w), gap));
         };
-        if let Some(rel) = &pending {
+        if let Some(v) = &restart {
+            add(&format!("Promsole {v} instalada"), &title_font, th.foreground, 0.0);
+            if can_restart {
+                add("Reinicia para usar la versión nueva.", &sub_font, th.muted(), 4.0);
+                buttons.push(("Reiniciar ahora".into(), true, "bell_restart", BellClick::Restart));
+            } else {
+                add("Cierra y vuelve a abrir Promsole para terminar.", &sub_font, th.muted(), 4.0);
+            }
+        } else if let Some(rel) = &pending {
             add(&format!("Promsole {} disponible", rel.version), &title_font, th.foreground, 0.0);
             if started {
                 add("Cuando termine, cierra y vuelve a abrir Promsole", &sub_font, th.muted(), 4.0);
@@ -692,6 +823,7 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
             }
         });
     match click {
+        Some(BellClick::Restart) => app.restart_now(ctx),
         Some(BellClick::Update) => {
             app.start_update(ctx);
         }
@@ -741,6 +873,23 @@ mod tests {
             vec!["Novedades", "Uno con código", "Dos", "Tres"]
         );
         assert!(clean_notes("\n \n", 4).is_empty());
+    }
+
+    #[test]
+    fn version_del_plist() {
+        let p = "<dict>\n<key>CFBundleShortVersion</key><string>x</string>\n<key>CFBundleShortVersionString</key>\n\t<string> 0.1.5 </string>\n</dict>";
+        assert_eq!(plist_version(p), Some("0.1.5".into()));
+        assert_eq!(plist_version("<key>CFBundleVersion</key><string>1</string>"), None);
+        assert_eq!(plist_version("<key>CFBundleShortVersionString</key><string>abc</string>"), None);
+        assert_eq!(plist_version(""), None);
+    }
+
+    #[test]
+    fn decide_reinicio() {
+        assert_eq!(restart_decision(Some("0.1.5"), "0.1.4"), Some("0.1.5".into()));
+        assert_eq!(restart_decision(Some("0.1.4"), "0.1.4"), None);
+        assert_eq!(restart_decision(Some("0.1.3"), "0.1.4"), None);
+        assert_eq!(restart_decision(None, "0.1.4"), None);
     }
 
     #[test]

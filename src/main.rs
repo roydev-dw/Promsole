@@ -122,6 +122,14 @@ fn main() -> eframe::Result<()> {
         .filter(|v| updates::parse_version(v).is_some())
         .cloned();
 
+    let fake_restart = args
+        .iter()
+        .position(|a| a == "--fake-restart")
+        .and_then(|i| args.get(i + 1))
+        .filter(|v| updates::parse_version(v).is_some())
+        .cloned();
+    let auto_restart_test = args.iter().any(|a| a == "--auto-restart-test");
+
     let open_bell = args.iter().any(|a| a == "--open-bell");
 
     let mut run_cmds = Vec::new();
@@ -197,6 +205,13 @@ fn main() -> eframe::Result<()> {
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);
+            }
+            if let Some(v) = fake_restart {
+                app.updates.set_fake_restart(v);
+            }
+            if auto_restart_test {
+                app.updates.watching = true;
+                app.updates.auto_restart = true;
             }
             #[cfg(debug_assertions)]
             if let Some(spec) = &demo_approval {

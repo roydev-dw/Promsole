@@ -460,9 +460,20 @@ impl App {
                     p.queued.push_back(cmd.to_string());
                 }
                 self.updates.update_started = true;
+                self.updates.watching = true;
             }
             None => crate::updates::open_url(&rel.url),
         }
+    }
+
+    /// «Reiniciar ahora»: guarda la sesión, deja programado el relanzamiento
+    /// y cierra la ventana (el cierre normal vuelve a guardar y sale).
+    pub fn restart_now(&mut self, ctx: &egui::Context) {
+        self.save_all(ctx);
+        if !crate::updates::spawn_relaunch() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     pub fn mark_dirty(&mut self) {
@@ -2285,6 +2296,10 @@ impl eframe::App for App {
         self.updates.tick(&ctx, enabled);
         crate::updates::toast(self, &ctx);
         crate::updates::bell_popup(self, &ctx);
+        if self.updates.auto_restart && self.updates.restart_pending.is_some() {
+            self.updates.auto_restart = false;
+            self.restart_now(&ctx);
+        }
         crate::approval_ui::show(self, &ctx);
     }
 

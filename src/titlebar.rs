@@ -134,7 +134,7 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         "Novedades y actualizaciones",
         icons::bell,
     );
-    if app.updates.pending().is_some() {
+    if app.updates.pending().is_some() || app.updates.restart_pending.is_some() {
         let dot = bell.center() + vec2(5.5, -5.5);
         p.circle_filled(dot, 5.0, th.surface());
         p.circle_filled(dot, 3.5, th.accent);
