@@ -133,6 +133,25 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         &widgets::shortcut_label("Nueva pestaña (⌘T)"),
         icons::plus,
     );
+    // Campanita de novedades, antes del +, con punto si hay versión nueva.
+    let bell = rect_icon(plus.center().x - icons::BTN - icons::BTN_GAP);
+    let bell_clicked = icons::button(
+        ui,
+        &th,
+        Id::new("title_bell"),
+        bell,
+        "Novedades y actualizaciones",
+        icons::bell,
+    );
+    if app.updates.pending().is_some() {
+        let dot = bell.center() + vec2(5.5, -5.5);
+        p.circle_filled(dot, 5.0, th.surface());
+        p.circle_filled(dot, 3.5, th.accent);
+    }
+    app.bell_anchor = Some(bell);
+    if bell_clicked {
+        app.bell_open = !app.bell_open;
+    }
     let avatar_resp = ui
         .interact(avatar, Id::new("title_avatar"), Sense::click())
         .on_hover_text(&app.user_name);

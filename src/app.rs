@@ -309,6 +309,10 @@ pub struct App {
     debug_picker: Option<PickerKind>,
     /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
     pub debug_new_menu: bool,
+    /// Popup de la campanita abierto y su ancla (rect del botón).
+    pub bell_open: bool,
+    pub bell_anchor: Option<egui::Rect>,
+    pub debug_bell: bool,
     /// Depuración: filtro de temas inicial en Configuración.
     pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
@@ -407,6 +411,9 @@ impl App {
             picker_opened_frame: 0,
             debug_picker,
             debug_new_menu: false,
+            bell_open: false,
+            bell_anchor: None,
+            debug_bell: false,
             debug_theme_filter: None,
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),
@@ -445,7 +452,7 @@ impl App {
     /// «Actualizar» del aviso: corre el comando según el método de instalación
     /// en una pestaña nueva, o abre la página de la release.
     pub fn start_update(&mut self, ctx: &egui::Context) {
-        let Some(rel) = self.updates.visible().cloned() else { return };
+        let Some(rel) = self.updates.pending().cloned() else { return };
         match crate::updates::detect_method().command() {
             Some(cmd) => {
                 self.new_tab(ctx, None);
@@ -2185,6 +2192,10 @@ impl eframe::App for App {
         if let Some(page) = pending {
             self.open_settings(page);
         }
+        // Esc cierra primero el popup de la campanita.
+        if self.bell_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.bell_open = false;
+        }
         // Esc vuelve a la última pestaña, pero deja la vista abierta.
         if self.settings_selected
             && self.overlay == Overlay::None
@@ -2199,6 +2210,10 @@ impl eframe::App for App {
                 self.open_picker(kind);
                 self.debug_picker = None;
             }
+        }
+        if self.debug_bell && self.frames >= 60 {
+            self.debug_bell = false;
+            self.bell_open = true;
         }
         self.handle_screenshot(&ctx);
         if (self.applied_font - self.settings.font_size).abs() > f32::EPSILON {
@@ -2269,6 +2284,7 @@ impl eframe::App for App {
         let enabled = self.settings.check_updates;
         self.updates.tick(&ctx, enabled);
         crate::updates::toast(self, &ctx);
+        crate::updates::bell_popup(self, &ctx);
         crate::approval_ui::show(self, &ctx);
     }
 

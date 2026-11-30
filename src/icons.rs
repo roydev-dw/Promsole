@@ -67,6 +67,30 @@ pub fn split(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// Campanita de notificaciones, estilo contorno: cúpula, base abierta con
+/// borde y badajo. Misma caja óptica y trazo que el resto.
+pub fn bell(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    let rad = 3.8_f32;
+    let top = pos2(c.x, c.y - 0.6 - rad);
+    let mut pts = Vec::new();
+    // Semicírculo superior, de izquierda a derecha.
+    for i in 0..=12 {
+        let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+        pts.push(pos2(c.x + rad * a.cos(), c.y - 0.6 + rad * a.sin()));
+    }
+    pts.push(pos2(c.x + rad, c.y + 2.2));
+    pts.push(pos2(c.x + R, c.y + 3.6));
+    pts.push(pos2(c.x - R, c.y + 3.6));
+    pts.push(pos2(c.x - rad, c.y + 2.2));
+    pts.push(pts[0]);
+    p.add(egui::Shape::line(pts, s));
+    line(p, pos2(top.x, top.y - 1.2), top, s);
+    // Badajo.
+    line(p, pos2(c.x - 1.4, c.y + 5.6), pos2(c.x + 1.4, c.y + 5.6), s);
+}
+
 /// Cruz de cierre (×), misma caja y trazo que el resto.
 pub fn close(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();

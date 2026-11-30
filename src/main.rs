@@ -122,6 +122,8 @@ fn main() -> eframe::Result<()> {
         .filter(|v| updates::parse_version(v).is_some())
         .cloned();
 
+    let open_bell = args.iter().any(|a| a == "--open-bell");
+
     let mut run_cmds = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -191,6 +193,7 @@ fn main() -> eframe::Result<()> {
                 app.demo_workspace_single(&cc.egui_ctx);
             }
             app.debug_new_menu = open_new_menu;
+            app.debug_bell = open_bell;
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);

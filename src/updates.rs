@@ -207,6 +207,8 @@ pub struct State {
     /// `--fake-update`: simula esa versión, sin red.
     pub fake: Option<String>,
     offline: bool,
+    /// La última consulta falló (sin conexión, etc.).
+    pub failed: bool,
     persist: bool,
     started: Instant,
     rx: Option<Receiver<Result<Release, String>>>,
@@ -231,6 +233,7 @@ impl State {
             update_started: false,
             fake: None,
             offline,
+            failed: false,
             persist,
             started: Instant::now(),
             rx: None,
@@ -275,6 +278,20 @@ impl State {
             .filter(|r| is_newer(&r.version, CURRENT) && r.version != self.dismissed)
     }
 
+    /// Versión nueva conocida, aunque el aviso se haya descartado.
+    pub fn pending(&self) -> Option<&Release> {
+        self.available.as_ref().filter(|r| is_newer(&r.version, CURRENT))
+    }
+
+    /// Hay una consulta en curso.
+    pub fn checking(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    pub fn last_check(&self) -> i64 {
+        self.last_check
+    }
+
     pub fn dismiss(&mut self) {
         if let Some(r) = &self.available {
             self.dismissed = r.version.clone();
@@ -303,6 +320,7 @@ impl State {
             self.manual = false;
             return;
         }
+        self.failed = false;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -329,6 +347,7 @@ impl State {
             match rx.try_recv() {
                 Ok(Ok(rel)) => {
                     self.rx = None;
+                    self.failed = false;
                     self.last_check = now_secs();
                     self.available = if is_newer(&rel.version, CURRENT) { Some(rel) } else { None };
                     if self.manual {
@@ -338,6 +357,7 @@ impl State {
                 }
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
                     self.rx = None;
+                    self.failed = true;
                     self.backoff_until = Some(Instant::now() + RETRY_AFTER_ERROR);
                     if self.manual {
                         self.status = Some("No se pudo consultar. Revisa tu conexión.".into());
@@ -507,9 +527,221 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+// ------------------------------------------------ popup de la campanita
+
+/// «Última revisión: hace N min/h/d», o «Aún no se ha revisado». Función pura.
+pub fn last_check_text(now: i64, last: i64) -> String {
+    if last <= 0 {
+        return "Aún no se ha revisado".into();
+    }
+    let mins = ((now - last).max(0)) / 60;
+    let ago = if mins < 1 {
+        "menos de 1 min".to_string()
+    } else if mins < 60 {
+        format!("{mins} min")
+    } else if mins < 60 * 24 {
+        format!("{} h", mins / 60)
+    } else {
+        format!("{} d", mins / (60 * 24))
+    };
+    format!("Última revisión: hace {ago}")
+}
+
+/// Novedades sin markdown crudo: quita `#`, `*`, `-`, `>` iniciales y los
+/// `**` / `` ` `` en línea; descarta líneas vacías y corta en `max` líneas.
+pub fn clean_notes(body: &str, max: usize) -> Vec<String> {
+    body.lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(['#', '*', '-', '>', ' '])
+                .replace("**", "")
+                .replace('`', "")
+                .trim()
+                .to_string()
+        })
+        .filter(|l| !l.is_empty())
+        .take(max)
+        .collect()
+}
+
+enum BellClick {
+    Update,
+    Notes,
+    Check,
+    Privacy,
+}
+
+/// Popup anclado bajo la campanita de la barra superior.
+pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
+    if !app.bell_open {
+        return;
+    }
+    let Some(anchor) = app.bell_anchor else { return };
+    let th = app.theme.clone();
+    const W: f32 = 300.0;
+    const PAD: f32 = 16.0;
+    const BTN_H: f32 = 26.0;
+    const GAP: f32 = 8.0;
+    let inner_w = W - PAD * 2.0;
+    let title_font = app.ui_bold(0.0);
+    let sub_font = app.ui_font(-1.0);
+    let pending = app.updates.pending().cloned();
+    let started = app.updates.update_started;
+    let checking = app.updates.checking();
+    let enabled = app.settings.check_updates;
+
+    // Filas de texto: (galley, espacio previo).
+    let mut texts: Vec<(std::sync::Arc<egui::Galley>, f32)> = Vec::new();
+    // Botones: (etiqueta, primario, id, acción).
+    let mut buttons: Vec<(String, bool, &str, BellClick)> = Vec::new();
+    let mut link: Option<(std::sync::Arc<egui::Galley>, BellClick)> = None;
+    ctx.fonts_mut(|f| {
+        let mut add = |t: &str, font: &egui::FontId, c: Color32, gap: f32| {
+            texts.push((f.layout(t.to_string(), font.clone(), c, inner_w), gap));
+        };
+        if let Some(rel) = &pending {
+            add(&format!("Promsole {} disponible", rel.version), &title_font, th.foreground, 0.0);
+            if started {
+                add("Cuando termine, cierra y vuelve a abrir Promsole", &sub_font, th.muted(), 4.0);
+            } else {
+                add(&format!("Tienes la versión {CURRENT}"), &sub_font, th.muted(), 4.0);
+            }
+            let notes = clean_notes(&rel.notes, 4);
+            if !notes.is_empty() {
+                add(&notes.join("\n"), &sub_font, th.foreground, 10.0);
+            }
+            if !started {
+                buttons.push(("Actualizar".into(), true, "bell_go", BellClick::Update));
+            }
+            buttons.push(("Ver novedades".into(), false, "bell_notes", BellClick::Notes));
+        } else if !enabled {
+            add("Buscar actualizaciones está desactivado", &title_font, th.foreground, 0.0);
+            add(&format!("Promsole {CURRENT}"), &sub_font, th.muted(), 4.0);
+            link = Some((
+                f.layout_no_wrap("Activar en Configuración".into(), sub_font.clone(), th.accent),
+                BellClick::Privacy,
+            ));
+        } else {
+            add("Estás al día", &title_font, th.foreground, 0.0);
+            add(&format!("Promsole {CURRENT}"), &sub_font, th.muted(), 4.0);
+            let last = last_check_text(now_secs(), app.updates.last_check());
+            add(&last, &sub_font, th.muted(), 2.0);
+            if app.updates.failed && !checking {
+                add("No se pudo revisar (sin conexión)", &sub_font, th.muted(), 2.0);
+            }
+            let label = if checking { "Buscando…" } else { "Buscar ahora" };
+            buttons.push((label.into(), false, "bell_check", BellClick::Check));
+        }
+    });
+    let widths: Vec<f32> = ctx.fonts_mut(|f| {
+        buttons
+            .iter()
+            .map(|(l, ..)| f.layout_no_wrap(l.clone(), sub_font.clone(), th.foreground).size().x + 20.0)
+            .collect()
+    });
+
+    let text_h: f32 = texts.iter().map(|(g, gap)| g.size().y + gap).sum();
+    let tail_h = if !buttons.is_empty() {
+        12.0 + BTN_H
+    } else if let Some((g, _)) = &link {
+        12.0 + g.size().y
+    } else {
+        0.0
+    };
+    let height = PAD * 2.0 + text_h + tail_h;
+    let screen = ctx.content_rect();
+    let left = (anchor.right() - W).max(screen.left() + 8.0);
+    let pos = Pos2::new(left, anchor.bottom() + 4.0);
+    let mut click = None;
+    let area = egui::Area::new(Id::new("bell_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            let (outer, _) = ui.allocate_exact_size(vec2(W, height), Sense::hover());
+            widgets::float_shadow(ui.painter(), outer, 6.0);
+            let _ = widgets::float_frame(ui, app, outer, None, true);
+            let x = outer.left() + PAD;
+            let mut y = outer.top() + PAD;
+            for (g, gap) in &texts {
+                y += gap;
+                ui.painter().galley(Pos2::new(x, y), g.clone(), th.foreground);
+                y += g.size().y;
+            }
+            y += 12.0;
+            let mut cx = x;
+            for (i, (label, primary, id, action)) in buttons.into_iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(cx, y), vec2(widths[i], BTN_H));
+                let busy = matches!(action, BellClick::Check) && checking;
+                if pill(ui, app, r, &label, primary, id) && !busy {
+                    click = Some(action);
+                }
+                cx = r.right() + GAP;
+            }
+            if let Some((g, action)) = link {
+                let r = Rect::from_min_size(Pos2::new(x, y), g.size());
+                let resp = ui
+                    .interact(r, Id::new("bell_link"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().galley(r.min, g, th.accent);
+                if resp.hovered() {
+                    ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, th.accent));
+                }
+                if resp.clicked() {
+                    click = Some(action);
+                }
+            }
+        });
+    match click {
+        Some(BellClick::Update) => {
+            app.start_update(ctx);
+        }
+        Some(BellClick::Notes) => {
+            if let Some(rel) = &pending {
+                open_url(&rel.url);
+            }
+        }
+        Some(BellClick::Check) => app.updates.check_now(ctx),
+        Some(BellClick::Privacy) => {
+            app.bell_open = false;
+            app.open_settings(crate::app::SettingsPage::Privacy);
+        }
+        None => {}
+    }
+    // Clic fuera (ni en el popup ni en la campanita) lo cierra.
+    let outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
+    });
+    if outside {
+        app.bell_open = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texto_de_hace_n() {
+        assert_eq!(last_check_text(1000, 0), "Aún no se ha revisado");
+        assert_eq!(last_check_text(1030, 1000), "Última revisión: hace menos de 1 min");
+        assert_eq!(last_check_text(1000 + 5 * 60, 1000), "Última revisión: hace 5 min");
+        assert_eq!(last_check_text(1000 + 3 * 3600 + 10, 1000), "Última revisión: hace 3 h");
+        assert_eq!(last_check_text(1000 + 2 * 86400, 1000), "Última revisión: hace 2 d");
+        assert_eq!(last_check_text(500, 1000), "Última revisión: hace menos de 1 min");
+    }
+
+    #[test]
+    fn limpia_markdown_de_novedades() {
+        let body = "## Novedades\n\n- **Uno** con `código`\n* Dos\n> Tres\n---\nCuatro\nCinco";
+        assert_eq!(
+            clean_notes(body, 4),
+            vec!["Novedades", "Uno con código", "Dos", "Tres"]
+        );
+        assert!(clean_notes("\n \n", 4).is_empty());
+    }
 
     #[test]
     fn compara_versiones() {
