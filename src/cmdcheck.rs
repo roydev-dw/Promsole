@@ -19,7 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 
 /// Caducidad del índice (s): cubre instalaciones nuevas sin recargar en cada tecla.
 const REFRESH: Duration = Duration::from_secs(60);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// PATHEXT que usa Windows cuando la variable de entorno no está definida.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.PS1";
@@ -131,23 +131,10 @@ impl CommandIndex {
             // Un shell interactivo da el PATH real y alias/funciones del usuario.
             // En Windows no hay `$SHELL -ilc`: se usa directamente PATH/PATHEXT.
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-            let zsh = shell.rsplit('/').next().is_some_and(|s| s.contains("zsh"));
-            let script = if zsh {
-                "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; print -l ${(k)functions} | sed 's/^/__TS_NAME__/'"
-            } else {
-                "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; declare -F | awk '{print \"__TS_NAME__\" $3}'"
-            };
-            if let Some(out) = probe_shell(&shell, script) {
-                for line in out.lines() {
-                    if let Some(p) = line.strip_prefix("__TS_PATH__") {
-                        dirs.extend(path_dirs(Some(p)));
-                    } else if let Some(n) = line.strip_prefix("__TS_NAME__") {
-                        let n = n.trim();
-                        if !n.is_empty() {
-                            idx.names.insert(norm_name(n));
-                        }
-                    }
-                }
+            if let Some(out) = probe_shell(&shell, probe_script(&shell)) {
+                let probe = parse_probe_output(&out);
+                dirs.extend(probe.path_dirs);
+                idx.names.extend(probe.names.iter().map(|n| norm_name(n)));
             }
         }
 
@@ -207,17 +194,49 @@ fn path_dirs(path: Option<&str>) -> Vec<PathBuf> {
     split_path_var(path.unwrap_or_default())
 }
 
-/// Ejecuta `$SHELL -ilc <script>` con un tope de 3 s y devuelve stdout.
+#[cfg(not(windows))]
+fn probe_script(shell: &str) -> &'static str {
+    let zsh = shell.rsplit('/').next().is_some_and(|s| s.contains("zsh"));
+    if zsh {
+        "printf '__TS_PATH__%s\\n' \"$PATH\"; print -rl -- ${(k)aliases} ${(k)functions} | sed 's/^/__TS_NAME__/'"
+    } else {
+        "printf '__TS_PATH__%s\\n' \"$PATH\"; alias | sed -E 's/^alias +([^=]+)=.*/__TS_NAME__\\1/'; declare -F | awk '{print \"__TS_NAME__\" $3}'"
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ProbeOutput {
+    path_dirs: Vec<PathBuf>,
+    names: Vec<String>,
+}
+
+fn parse_probe_output(out: &str) -> ProbeOutput {
+    let mut probe = ProbeOutput::default();
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix("__TS_PATH__") {
+            probe.path_dirs.extend(path_dirs(Some(p)));
+        } else if let Some(n) = line.strip_prefix("__TS_NAME__") {
+            let n = n.trim();
+            if !n.is_empty() {
+                probe.names.push(n.to_string());
+            }
+        }
+    }
+    probe
+}
+
+#[cfg(not(windows))]
+fn shell_probe_command(shell: &str, script: &str) -> ProcCommand {
+    let mut command = ProcCommand::new(shell);
+    command.arg("-ilc").arg(script).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+}
+
+/// Ejecuta `$SHELL -ilc <script>` con un tope de tiempo y devuelve stdout.
 /// Se usa en un hilo de fondo: un `.zshrc` lento no bloquea la interfaz.
 #[cfg(not(windows))]
 fn probe_shell(shell: &str, script: &str) -> Option<String> {
-    let child = ProcCommand::new(shell)
-        .arg("-ilc")
-        .arg(script)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let child = shell_probe_command(shell, script).spawn().ok()?;
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -540,6 +559,63 @@ mod tests {
 
     fn command_at<'a>(all: &'a [(&'a str, Kind)], text: &str) -> bool {
         all.iter().any(|(s, k)| *s == text && *k == Kind::Command)
+    }
+
+    #[cfg(not(windows))]
+    fn probe_names_with_rc(shell: &str, rc_file: &str, rc_body: &str) -> Vec<String> {
+        let home = std::env::temp_dir().join(format!(
+            "promsole-probe-{}-{}",
+            std::process::id(),
+            rc_file.trim_start_matches('.')
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(rc_file), rc_body).unwrap();
+        let output = shell_probe_command(shell, probe_script(shell))
+            .env("HOME", &home)
+            .env("ZDOTDIR", &home)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        parse_probe_output(&String::from_utf8_lossy(&output.stdout)).names
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn zsh_probe_finds_user_aliases_and_functions() {
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let rc = "alias ll='ls -la'\nalias gs='git status'\ndbx() { echo hi; }\n";
+        let names = probe_names_with_rc("/bin/zsh", ".zshrc", rc);
+        for expected in ["ll", "gs", "dbx"] {
+            assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn bash_probe_finds_user_aliases_and_functions() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let rc = "alias ll='ls -la'\ndbx() { echo hi; }\n";
+        let names = probe_names_with_rc("/bin/bash", ".bash_profile", rc);
+        for expected in ["ll", "dbx"] {
+            assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
+        }
+    }
+
+    #[test]
+    fn parse_probe_output_ignores_rc_noise() {
+        let out = "✓ Set display.skin\n__TS_PATH__/usr/bin:/opt/homebrew/bin\nll='ls -la'\n__TS_NAME__dbx\n__TS_NAME__  \n";
+        let probe = parse_probe_output(out);
+        assert_eq!(probe.names, vec!["dbx".to_string()]);
+        assert_eq!(probe.path_dirs, vec![PathBuf::from("/usr/bin"), PathBuf::from("/opt/homebrew/bin")]);
+    }
+
+    #[test]
+    fn probe_timeout_tolerates_slow_shell_startup() {
+        assert!(PROBE_TIMEOUT >= Duration::from_secs(10));
     }
 
     #[test]
