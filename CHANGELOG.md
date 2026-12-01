@@ -1,5 +1,11 @@
 # Novedades de Promsole
 
+## 0.1.11
+
+- Historial de pestañas cerradas en el menú +: "Reabrir pestaña cerrada" (⇧⌘T) y "Pestañas cerradas" con las últimas 10, su carpeta y hace cuánto las cerraste.
+- El historial se guarda entre sesiones; las pestañas cerradas en la sesión actual vuelven completas, con sus divisiones.
+- Al pasar el mouse por la carpeta y los selectores de la barra de estado aparece un realce redondeado.
+
 ## 0.1.10
 
 - La Configuración usa todo el ancho de la ventana.
