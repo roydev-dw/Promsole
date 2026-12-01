@@ -1,5 +1,11 @@
 # Novedades de Promsole
 
+## 0.1.10
+
+- La Configuración usa todo el ancho de la ventana.
+- Botones con más aire y separados de su valor: "Abrir en Finder" ya no queda pegado a la ruta.
+- Filas del mismo alto, y el campo Iniciales alineado con los botones y con borde.
+
 ## 0.1.9
 
 - Notificaciones de macOS al terminar un comando, con sonido y una marca en la pestaña; se activan en Configuración, donde eliges desde cuántos segundos avisar. Gracias a @jonathanleivag (#6).
