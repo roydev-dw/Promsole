@@ -139,6 +139,7 @@ pub struct Pane {
     /// Si es `claude` y la opción está activada, se relanza con `--continue`.
     /// Para otros comandos, se muestra un aviso con botón "Volver a ejecutar".
     pub resume_notice: Option<String>,
+    pub completions: Vec<crate::notify::CommandCompletion>,
 }
 
 impl Pane {
@@ -161,6 +162,7 @@ impl Pane {
             program_title: String::new(),
             spawn_error: None,
             content_h: 0.0,
+            completions: Vec::new(),
             node_version: String::new(),
             git_status: None,
             git_rx: None,
@@ -321,7 +323,14 @@ impl Pane {
                     if let Some(mut b) = self.running.take() {
                         b.output = out;
                         b.exit_code = Some(code);
-                        b.finished = Some(Local::now());
+                        let finished_at = Local::now();
+                        b.finished = Some(finished_at);
+                        self.completions.push(crate::notify::CommandCompletion {
+                            command: b.command.clone(),
+                            exit_code: code,
+                            elapsed_secs: (finished_at - b.started).num_milliseconds().max(0) as f64 / 1000.0,
+                            used_alt_screen: b.used_alt,
+                        });
                         // Si el programa usó pantalla alternativa (vim, claude, htop…)
                         // y no dejó salida en pantalla normal, no guardamos el bloque
                         // (comportamiento estilo iTerm: no queda rastro).
@@ -837,7 +846,18 @@ pub struct Settings {
     /// Consultar una vez al día si hay una versión nueva.
     #[serde(default = "default_check_updates")]
     pub check_updates: bool,
+    #[serde(default = "default_notify_on_finish")]
+    pub notify_on_finish: bool,
+    #[serde(default)]
+    pub notify_min_secs: f32,
 }
+
+fn default_notify_on_finish() -> bool {
+    true
+}
+
+pub const NOTIFY_MIN_SECS_MAX: f32 = 600.0;
+pub const NOTIFY_MIN_SECS_STEP: f32 = 1.0;
 
 fn default_check_updates() -> bool {
     true
@@ -898,6 +918,8 @@ impl Default for Settings {
             initials: None,
             import_shell_history: true,
             check_updates: true,
+            notify_on_finish: true,
+            notify_min_secs: 0.0,
         }
     }
 }
@@ -1153,6 +1175,13 @@ mod tests {
             s.close_on_exit,
             "un settings.json antiguo debe cerrar el panel"
         );
+    }
+
+    #[test]
+    fn legacy_settings_enable_finish_notifications_for_every_command() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.notify_on_finish);
+        assert_eq!(s.notify_min_secs, 0.0);
     }
 
     #[test]
