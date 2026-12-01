@@ -77,7 +77,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     a(Action::ClosePane, "Cerrar panel", "⌘W"),
     a(Action::CloseTab, "Cerrar pestaña", "⌘⇧W"),
     a(Action::CloseOtherTabs, "Cerrar otras pestañas", ""),
-    a(Action::ReopenClosed, "Reabrir sesión cerrada", "⌘⇧T"),
+    a(Action::ReopenClosed, "Reabrir pestaña cerrada", "⌘⇧T"),
     a(Action::SplitRight, "Dividir panel a la derecha", "⌘D"),
     a(Action::SplitDown, "Dividir panel hacia abajo", "⌘⇧D"),
     a(Action::SplitLeft, "Dividir panel a la izquierda", ""),
@@ -262,7 +262,7 @@ pub struct App {
     pub theme: Theme,
     pub overlay: Overlay,
     pub find: Option<FindState>,
-    pub closed_tabs: Vec<SavedTab>,
+    pub closed_tabs: Vec<crate::closed_tabs::ClosedTab>,
     next_id: u64,
     dirty: bool,
     pub history_dirty: bool,
@@ -312,6 +312,7 @@ pub struct App {
     debug_picker: Option<PickerKind>,
     /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
     pub debug_new_menu: bool,
+    pub debug_closed_submenu: bool,
     /// Popup de la campanita abierto y su ancla (rect del botón).
     pub bell_open: bool,
     pub bell_anchor: Option<egui::Rect>,
@@ -418,6 +419,7 @@ impl App {
             picker_opened_frame: 0,
             debug_picker,
             debug_new_menu: false,
+            debug_closed_submenu: false,
             bell_open: false,
             bell_anchor: None,
             debug_bell: false,
@@ -450,6 +452,9 @@ impl App {
             app.new_tab(&cc.egui_ctx, None);
         }
         app.window = session.window;
+        if app.settings.restore_session {
+            app.closed_tabs = crate::closed_tabs::load();
+        }
         if let Some(p) = app.focused_pane() {
             for c in run_cmds {
                 p.queued.push_back(c.clone());
@@ -814,6 +819,57 @@ impl App {
         });
     }
 
+    /// Anota la pestaña en el historial de cerradas (sin Configuración ni
+    /// pestañas sin carpeta).
+    fn record_closed(&mut self, tab: &Tab) {
+        let Some(p) = self.panes.get(&tab.focused) else { return };
+        let ws = crate::workspaces::find_workspace(&self.workspaces, tab.id)
+            .and_then(|wi| self.workspaces.get(wi))
+            .map(|w| w.name.clone())
+            .filter(|n| !n.trim().is_empty());
+        let entry = crate::closed_tabs::ClosedTab {
+            title: self.tab_title(tab),
+            cwd: p.cwd_string(),
+            workspace: ws,
+            closed_at: chrono::Utc::now().timestamp(),
+            custom: tab.custom_title.is_some(),
+            color: tab.color,
+        };
+        if crate::closed_tabs::push(&mut self.closed_tabs, entry) {
+            self.dirty = true;
+        }
+    }
+
+    /// Reabre la entrada `index` del historial (nueva pestaña en su carpeta,
+    /// con su título, en su workspace si todavía existe) y la quita de la lista.
+    pub fn reopen_closed(&mut self, index: usize, ctx: &egui::Context) {
+        if index >= self.closed_tabs.len() {
+            return;
+        }
+        let e = self.closed_tabs.remove(index);
+        let ws = e
+            .workspace
+            .as_ref()
+            .and_then(|n| self.workspaces.iter().position(|w| &w.name == n));
+        self.new_tab_in(ctx, Some(PathBuf::from(&e.cwd)), ws);
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if e.custom {
+                t.custom_title = Some(e.title.clone());
+            }
+            t.color = e.color;
+        }
+        self.settings_selected = false;
+        self.dirty = true;
+    }
+
+    /// Borra el historial de pestañas cerradas (memoria y disco).
+    pub fn clear_closed_tabs(&mut self) {
+        self.closed_tabs.clear();
+        if !self.readonly {
+            crate::closed_tabs::save(&self.closed_tabs);
+        }
+    }
+
     pub fn close_tab(&mut self, index: usize, ctx: &egui::Context) {
         self.close_tab_inner(index, ctx, false);
     }
@@ -830,12 +886,7 @@ impl App {
         self.workspaces = crate::workspaces::remove_tab(&self.workspaces, tab.id);
         // Una pestaña cerrada por `exit` no se ofrece en "reabrir sesión".
         if !por_salida {
-            if let Some(s) = save_tab(&tab, &self.panes) {
-                self.closed_tabs.push(s);
-                if self.closed_tabs.len() > 20 {
-                    self.closed_tabs.remove(0);
-                }
-            }
+            self.record_closed(&tab);
         }
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
@@ -1571,16 +1622,7 @@ impl App {
                 }
                 self.active = 0;
             }
-            Action::ReopenClosed => {
-                if let Some(t) = self.closed_tabs.pop() {
-                    self.restore_tab(&t, ctx);
-                    let t = self.tabs.pop().unwrap();
-                    let at = (self.active + 1).min(self.tabs.len());
-                    self.tabs.insert(at, t);
-                    self.active = at;
-                    self.dirty = true;
-                }
-            }
+            Action::ReopenClosed => self.reopen_closed(0, ctx),
             Action::SplitRight => self.split(ctx, true, false),
             Action::SplitLeft => self.split(ctx, true, true),
             Action::SplitDown => self.split(ctx, false, false),
@@ -1758,6 +1800,7 @@ impl App {
             Action::ClearHistory => {
                 self.history.entries.clear();
                 self.history_dirty = true;
+                self.clear_closed_tabs();
             }
             Action::RestartSession => {
                 let id = self.tabs[self.active].focused;
@@ -1891,6 +1934,9 @@ impl App {
             return;
         }
         save_json(&session_path(), &self.snapshot(ctx));
+        if self.settings.restore_session {
+            crate::closed_tabs::save(&self.closed_tabs);
+        }
         if self.history_dirty {
             save_json(&history_path(), &self.history);
             self.history_dirty = false;
@@ -2435,6 +2481,9 @@ impl eframe::App for App {
                 };
                 save_json(&session_path(), &s);
                 save_json(&history_path(), &self.history);
+                if self.settings.restore_session {
+                    crate::closed_tabs::save(&self.closed_tabs);
+                }
             }
         }
     }

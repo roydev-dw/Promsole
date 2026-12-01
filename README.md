@@ -113,6 +113,7 @@ cargo test
 - `--demo-workspace`: crea 3 pestañas y agrupa las 2 últimas en un workspace «Espacio 1» activo. Ejemplo: `TS_DATA_DIR=/tmp/wsdemo ./target/release/promsole --demo-workspace --screenshot /tmp/wsdemo/ws.png`. Si ya hay workspaces guardados en esa carpeta de datos, no los duplica.
 - `--demo-workspace-single`: crea 2 pestañas y deja la última sola en un workspace «Espacio 1» activo (un workspace puede tener una sola pestaña). Ejemplo: `TS_DATA_DIR=/tmp/wsone ./target/release/promsole --demo-workspace-single --screenshot /tmp/wsone/ws.png`.
 - `--open-new-menu`: abre el menú del botón + de la barra lateral («Nueva pestaña» / «Nuevo workspace») después de unos 60 cuadros (con `--screenshot` se ve en la imagen).
+- `--open-plus-menu`: igual que `--open-new-menu`; el menú incluye «Reabrir pestaña cerrada» y «Pestañas cerradas» (historial en `closed_tabs.json` del directorio de datos, máx. 30). `--open-closed-submenu` además deja abierto el submenú. Ejemplo: `TS_DATA_DIR=/tmp/hist ./target/release/promsole --screenshot /tmp/hist/sub.png --open-closed-submenu`.
 - `--demo-approval 1|2|3|long|close|multi|open` (solo en builds de depuración): encola pedidos de control remoto falsos para ver el cuadro de confirmación. Ejemplo: `TS_DATA_DIR=$(mktemp -d) cargo run -- --demo-approval multi --screenshot /tmp/aprobar.png`.
 - `TS_DATA_DIR=/ruta`: usa otra carpeta de datos.
 
