@@ -2107,6 +2107,7 @@ fn paint_status_segments(
     cell: f32,
     x0: f32,
     _base_bg: Color32,
+    hover: Option<(egui::Pos2, Color32)>,
 ) -> Vec<(PickerKind, Rect, &'static str)> {
     let mid = row.center().y;
     let pill_h = (row.height() - 2.0 * widgets::STATUS_PILL_MARGIN_Y).max(4.0);
@@ -2119,6 +2120,16 @@ fn paint_status_segments(
     }
     let mut clickables = Vec::new();
     for (s, r) in segs.iter().zip(rects) {
+        // Área clickeable: chip redondeado a la altura de las píldoras, con
+        // aire a los lados. El realce se pinta ANTES del icono y el texto.
+        let chip = status_hover_chip(r, mid, pill_h);
+        if s.icon.is_some() {
+            if let Some((pos, tint)) = hover {
+                if chip.contains(pos) {
+                    p.rect_filled(chip, widgets::STATUS_PILL_RADIUS, tint);
+                }
+            }
+        }
         let pill = s.sep == Sep::Pill;
         let pad = if pill {
             widgets::STATUS_PILL_PAD_X
@@ -2146,10 +2157,32 @@ fn paint_status_segments(
         }
         if let Some(kind) = s.icon {
             seg_icon(p, r, kind, s.fg, cell, pad);
-            clickables.push((kind, r, s.tip));
+            clickables.push((kind, chip, s.tip));
         }
     }
     clickables
+}
+
+/// Aire horizontal del realce de hover a cada lado del icono + texto
+/// (menos de la mitad de `STATUS_SEG_GAP`, para no tocar al vecino).
+const STATUS_HOVER_PAD_X: f32 = 6.0;
+
+/// Rect del realce/área clickeable de un segmento: misma altura y centro que
+/// las píldoras de modo y hora, ensanchado `STATUS_HOVER_PAD_X` a cada lado.
+fn status_hover_chip(seg: Rect, mid: f32, pill_h: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(seg.left() - STATUS_HOVER_PAD_X, mid - pill_h * 0.5),
+        pos2(seg.right() + STATUS_HOVER_PAD_X, mid + pill_h * 0.5),
+    )
+}
+
+/// Color del realce de hover de los segmentos clickeables.
+fn status_hover_tint(th: &Theme) -> Color32 {
+    if th.dark {
+        Color32::from_white_alpha(24)
+    } else {
+        Color32::from_black_alpha(18)
+    }
 }
 
 /// Icono painter dentro del padding izquierdo de un segmento (sin pisar el texto).
@@ -2247,7 +2280,12 @@ fn statusline(
             icon: Some(PickerKind::Dir),
             tip: "Cambiar directorio",
         };
-        let clickables = paint_status_segments(&p, row, &[seg], cell, row.left(), c.c_bg);
+        // Sólo el directorio es clickeable aquí; mismo realce que el panel activo.
+        let hover = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|_| statusline_can_click(PickerKind::Dir, running, overlay_open, find_open))
+            .map(|pos| (pos, status_hover_tint(&th)));
+        let clickables = paint_status_segments(&p, row, &[seg], cell, row.left(), c.c_bg, hover);
         // La regla va encima de todo el ancho, también de los segmentos.
         p.hline(
             rect.x_range(),
@@ -2455,14 +2493,15 @@ fn statusline(
     }
     let right_w: f32 = right.iter().map(|s| s.width(&p, cell) + s.gap_after).sum();
     let rx = row.right() - right_w;
-    let mut clickables = paint_status_segments(&p, row, &left, cell, row.left(), c.c_bg);
-    clickables.extend(paint_status_segments(&p, row, &right, cell, rx, c.c_bg));
-    // ---------------------------------------------------- hover / clics / anclas
-    let hover_tint = if th.dark {
-        Color32::from_white_alpha(24)
-    } else {
-        Color32::from_black_alpha(18)
-    };
+    // El realce de hover lo pinta paint_status_segments debajo del contenido.
+    // statusline_can_click no distingue segmentos: basta con el del directorio.
+    let hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|_| statusline_can_click(PickerKind::Dir, running, overlay_open, find_open))
+        .map(|pos| (pos, status_hover_tint(&th)));
+    let mut clickables = paint_status_segments(&p, row, &left, cell, row.left(), c.c_bg, hover);
+    clickables.extend(paint_status_segments(&p, row, &right, cell, rx, c.c_bg, hover));
+    // ---------------------------------------------------- clics / anclas
     let mut clicks: Vec<PickerKind> = Vec::new();
     for (kind, r, tip_text) in clickables {
         let clickable = statusline_can_click(kind, running, overlay_open, find_open);
@@ -2474,7 +2513,6 @@ fn statusline(
                 .unwrap_or(false)
         {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            p.rect_filled(r, 0.0, hover_tint);
         }
         // Id estable por panel y segmento: el hit-test sobrevive a los cuadros.
         let resp = ui.interact(r, Id::new(("statusline", id, kind)), Sense::click());
