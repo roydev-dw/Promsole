@@ -263,6 +263,9 @@ pub struct App {
     pub overlay: Overlay,
     pub find: Option<FindState>,
     pub closed_tabs: Vec<crate::closed_tabs::ClosedTab>,
+    /// Pestañas cerradas en esta sesión con su estado completo (solo memoria),
+    /// enlazadas por `ClosedTab::id`; las más recientes al final.
+    closed_full: Vec<(u64, SavedTab)>,
     next_id: u64,
     dirty: bool,
     pub history_dirty: bool,
@@ -388,6 +391,7 @@ impl App {
             overlay: Overlay::None,
             find: None,
             closed_tabs: Vec::new(),
+            closed_full: Vec::new(),
             next_id: 1,
             dirty: false,
             history_dirty,
@@ -834,8 +838,14 @@ impl App {
             closed_at: chrono::Utc::now().timestamp(),
             custom: tab.custom_title.is_some(),
             color: tab.color,
+            id: self.id(),
         };
+        let (id, full) = (entry.id, save_tab(tab, &self.panes));
         if crate::closed_tabs::push(&mut self.closed_tabs, entry) {
+            if let Some(f) = full {
+                self.closed_full.push((id, f));
+            }
+            crate::closed_tabs::prune_full(&mut self.closed_full, &self.closed_tabs);
             self.dirty = true;
         }
     }
@@ -851,12 +861,31 @@ impl App {
             .workspace
             .as_ref()
             .and_then(|n| self.workspaces.iter().position(|w| &w.name == n));
-        self.new_tab_in(ctx, Some(PathBuf::from(&e.cwd)), ws);
-        if let Some(t) = self.tabs.get_mut(self.active) {
-            if e.custom {
-                t.custom_title = Some(e.title.clone());
+        let full = match crate::closed_tabs::choose_restore(e.id, &self.closed_full) {
+            crate::closed_tabs::Restore::Full(t) => Some(t.clone()),
+            crate::closed_tabs::Restore::Light => None,
+        };
+        self.closed_full.retain(|(i, _)| *i != e.id);
+        if let Some(t) = full {
+            self.restore_tab(&t, ctx);
+            let tab = self.tabs.pop().unwrap();
+            let id = tab.id;
+            let at = (self.active + 1).min(self.tabs.len());
+            self.tabs.insert(at, tab);
+            self.active = at;
+            if let Some(w) = ws.and_then(|wi| self.workspaces.get_mut(wi)) {
+                w.tabs.push(id);
+                w.active = w.tabs.len() - 1;
             }
-            t.color = e.color;
+            self.focus_input = true;
+        } else {
+            self.new_tab_in(ctx, Some(PathBuf::from(&e.cwd)), ws);
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                if e.custom {
+                    t.custom_title = Some(e.title.clone());
+                }
+                t.color = e.color;
+            }
         }
         self.settings_selected = false;
         self.dirty = true;
@@ -865,6 +894,7 @@ impl App {
     /// Borra el historial de pestañas cerradas (memoria y disco).
     pub fn clear_closed_tabs(&mut self) {
         self.closed_tabs.clear();
+        self.closed_full.clear();
         if !self.readonly {
             crate::closed_tabs::save(&self.closed_tabs);
         }

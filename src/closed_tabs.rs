@@ -23,6 +23,43 @@ pub struct ClosedTab {
     pub custom: bool,
     #[serde(default)]
     pub color: Option<usize>,
+    /// Id de sesión para enlazar con el `SavedTab` completo en memoria
+    /// (0 = sin enlace; no se guarda en disco).
+    #[serde(skip)]
+    pub id: u64,
+}
+
+/// Tope de pestañas completas (con divisiones) guardadas en memoria.
+pub const MAX_FULL: usize = 20;
+
+/// Cómo reabrir una entrada.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Restore<'a, T> {
+    /// Hay estado completo en memoria (cerrada en esta sesión).
+    Full(&'a T),
+    /// Solo carpeta + título + color (entradas de sesiones anteriores).
+    Light,
+}
+
+/// Elige restauración completa si `id` (distinto de 0) tiene estado en `full`.
+pub fn choose_restore<T>(id: u64, full: &[(u64, T)]) -> Restore<'_, T> {
+    if id == 0 {
+        return Restore::Light;
+    }
+    match full.iter().find(|(i, _)| *i == id) {
+        Some((_, t)) => Restore::Full(t),
+        None => Restore::Light,
+    }
+}
+
+/// Deja en `full` solo entradas presentes en `list` y como mucho `MAX_FULL`
+/// (se descartan las más antiguas, al frente del vector).
+pub fn prune_full<T>(full: &mut Vec<(u64, T)>, list: &[ClosedTab]) {
+    full.retain(|(i, _)| list.iter().any(|e| e.id == *i));
+    if full.len() > MAX_FULL {
+        let extra = full.len() - MAX_FULL;
+        full.drain(..extra);
+    }
 }
 
 pub fn path() -> PathBuf {
@@ -73,7 +110,7 @@ mod tests {
     use super::*;
 
     fn e(title: &str, cwd: &str, t: i64) -> ClosedTab {
-        ClosedTab { title: title.into(), cwd: cwd.into(), workspace: None, closed_at: t, custom: false, color: None }
+        ClosedTab { title: title.into(), cwd: cwd.into(), workspace: None, closed_at: t, custom: false, color: None, id: 0 }
     }
 
     #[test]
@@ -133,6 +170,35 @@ mod tests {
             serde_json::from_str(r#"[{"title":"t","cwd":"/c","closed_at":9}]"#).unwrap();
         assert_eq!(m[0].workspace, None);
         assert!(!m[0].custom);
+    }
+
+    #[test]
+    fn elige_restauracion() {
+        let full = vec![(7u64, "completa"), (9, "otra")];
+        assert_eq!(choose_restore(7, &full), Restore::Full(&"completa"));
+        assert_eq!(choose_restore(9, &full), Restore::Full(&"otra"));
+        assert_eq!(choose_restore(8, &full), Restore::Light);
+        assert_eq!(choose_restore(0, &full), Restore::Light);
+        assert_eq!(choose_restore::<&str>(7, &[]), Restore::Light);
+    }
+
+    #[test]
+    fn poda_completas() {
+        let mut list = Vec::new();
+        let mut full = Vec::new();
+        for i in 1..=25u64 {
+            let mut x = e(&format!("t{i}"), &format!("/d{i}"), i as i64);
+            x.id = i;
+            push(&mut list, x);
+            full.push((i, i));
+        }
+        prune_full(&mut full, &list);
+        assert_eq!(full.len(), MAX_FULL);
+        assert_eq!(full[0].0, 6);
+        // Una entrada que ya no está en la lista pierde su estado.
+        list.retain(|x| x.id != 25);
+        prune_full(&mut full, &list);
+        assert!(full.iter().all(|(i, _)| *i != 25));
     }
 
     #[test]
