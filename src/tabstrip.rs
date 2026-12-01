@@ -5,7 +5,8 @@
 //! contenido y la línea base corre a todo el ancho salvo bajo ella.
 
 use crate::widgets::TipExt;
-use egui::{Align2, Id, Rect, Sense, Stroke, vec2};
+use egui::scroll_area::ScrollSource;
+use egui::{Align2, Color32, Id, Rect, Sense, Stroke, vec2};
 
 use crate::app::App;
 use crate::icons;
@@ -26,6 +27,13 @@ const ICON_W: f32 = 16.0;
 const CLOSE_W: f32 = 16.0;
 const MIN_W: f32 = 110.0;
 const MAX_W: f32 = 240.0;
+const EDGE_PAD: f32 = 8.0;
+const FADE_W: f32 = 28.0;
+
+enum FadeSide {
+    Left,
+    Right,
+}
 
 /// Dibuja la fila en `strip` y atiende clics, clic medio, ×, menú contextual
 /// y el botón +. El rectángulo lo reserva quien arma el layout principal.
@@ -63,121 +71,167 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
 
     // Ancho según contenido: 12 px de padding a cada lado, icono, título y ×.
     let fixed = 2.0 * PAD_X + ICON_W + 2.0 * GAP + CLOSE_W;
-    let mut widths: Vec<f32> = titles
+    let natural: Vec<f32> = titles
         .iter()
         .map(|title| {
             let tw = ui.painter().layout_no_wrap(title.clone(), font.clone(), th.foreground).size().x;
             (tw + fixed).clamp(MIN_W, MAX_W)
         })
         .collect();
-    // Si no caben todas, se reparten el espacio disponible sin bajar de MIN_W.
-    let budget = (strip.width() - PLUS_W - 16.0).max(0.0);
-    let sum: f32 = widths.iter().sum();
-    if sum > budget && sum > 0.0 {
-        let factor = budget / sum;
-        for w in &mut widths {
-            *w = (*w * factor).max(MIN_W);
-        }
-    }
+    let budget = (strip.width() - PLUS_W - 2.0 * EDGE_PAD).max(0.0);
+    let widths = fit_widths(&natural, budget);
+    let content_w: f32 = widths.iter().sum();
+    let overflows = content_w > budget + 0.5;
+    let viewport = Rect::from_min_max(
+        egui::pos2(strip.left() + EDGE_PAD, strip.top()),
+        egui::pos2(strip.left() + EDGE_PAD + content_w.min(budget), strip.bottom()),
+    );
 
-    let mut rects = Vec::with_capacity(ids.len());
-    let mut x = strip.left() + 8.0;
-    for &w in &widths {
-        rects.push(Rect::from_min_max(
-            egui::pos2(x, strip.top() + TOP_GAP),
-            egui::pos2(x + w, strip.bottom()),
-        ));
-        x += w;
-    }
-    let active_pos = ids.iter().position(|&id| Some(id) == active_id);
-    let active_rect = active_pos.map(|i| rects[i]);
+    let strip_bg = theme::mix(th.surface(), th.background, 0.35);
+    ui.painter().rect_filled(strip, 0.0, strip_bg);
+
+    let workspace_id = app.workspaces[wi].id;
+    let last_active_key = Id::new(("strip_last_active", workspace_id));
+    let active_changed = ctx.data_mut(|d| {
+        let changed = d.get_temp::<Option<u64>>(last_active_key) != Some(active_id);
+        d.insert_temp(last_active_key, active_id);
+        changed
+    });
+
+    let mut strip_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(viewport)
+            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+    );
+    strip_ui.style_mut().always_scroll_the_only_direction = true;
+    let border = Stroke::new(1.0, th.border());
+    let top_round = egui::CornerRadius { nw: RADIUS as u8, ne: RADIUS as u8, sw: 0, se: 0 };
+    let scroll = egui::ScrollArea::horizontal()
+        .id_salt(("strip_scroll", workspace_id))
+        .auto_shrink([false, false])
+        .scroll_source(ScrollSource::MOUSE_WHEEL | ScrollSource::SCROLL_BAR)
+        .show(&mut strip_ui, |ui| {
+            let (content, _) = ui.allocate_exact_size(vec2(content_w, viewport.height()), Sense::hover());
+            let mut rects = Vec::with_capacity(widths.len());
+            let mut x = content.left();
+            for &w in &widths {
+                rects.push(Rect::from_min_max(
+                    egui::pos2(x, strip.top() + TOP_GAP),
+                    egui::pos2(x + w, strip.bottom()),
+                ));
+                x += w;
+            }
+            let p = ui.painter().clone();
+            let mut active_rect = None;
+            for (i, (&id, &tr)) in ids.iter().zip(rects.iter()).enumerate() {
+                let resp = ui.interact(tr, Id::new(("strip_tab", id)), Sense::click());
+                let hovered = ui.rect_contains_pointer(tr);
+                let active = Some(id) == active_id;
+                if active {
+                    active_rect = Some(tr);
+                    // Fondo = fondo del panel; borde 1 px arriba/izquierda/derecha.
+                    p.rect_filled(tr, top_round, th.background);
+                    let l = tr.left() + 0.5;
+                    let r = tr.right() - 0.5;
+                    let t = tr.top() + 0.5;
+                    let mut pts = vec![egui::pos2(l, tr.bottom())];
+                    let steps = 6;
+                    for k in 0..=steps {
+                        let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
+                        pts.push(egui::pos2(l + RADIUS - RADIUS * a.cos(), t + RADIUS - RADIUS * a.sin()));
+                    }
+                    for k in 0..=steps {
+                        let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
+                        pts.push(egui::pos2(r - RADIUS + RADIUS * a.sin(), t + RADIUS - RADIUS * a.cos()));
+                    }
+                    pts.push(egui::pos2(r, tr.bottom()));
+                    p.add(egui::Shape::line(pts, border));
+                } else if hovered {
+                    p.rect_filled(tr, top_round, theme::mix(th.surface(), th.foreground, 0.06));
+                }
+
+                let color = if active { th.foreground } else { th.muted() };
+                let text_x = tr.left() + PAD_X + ICON_W + GAP;
+                let close_center = tr.right() - PAD_X - CLOSE_W * 0.5;
+                let close_rect = Rect::from_center_size(
+                    egui::pos2(close_center, tr.center().y),
+                    vec2(CLOSE_W, CLOSE_W),
+                );
+                let text_max = (close_rect.left() - 6.0 - text_x).max(20.0);
+                p.text(
+                    egui::pos2(tr.left() + PAD_X, tr.center().y),
+                    Align2::LEFT_CENTER,
+                    ">_",
+                    font.clone(),
+                    if active { th.accent } else { th.muted() },
+                );
+                let title = crate::sidebar::truncate_right(&p, &titles[i], font.clone(), color, text_max);
+                p.text(egui::pos2(text_x, tr.center().y), Align2::LEFT_CENTER, title, font.clone(), color);
+
+                let cresp = ui.interact(close_rect, Id::new(("strip_close", id)), Sense::click());
+                // La × siempre visible en la pestaña activa; en las demás, al pasar el mouse.
+                if hovered || active {
+                    widgets::paint_close(&p, close_rect, &th, cresp.hovered());
+                }
+                resp.context_menu(|ui| {
+                    ui.set_min_width(170.0);
+                    if ui.button("Sacar del workspace").clicked() {
+                        ungroup = Some(id);
+                        ui.close();
+                    }
+                    if ui.button("Cerrar pestaña").clicked() {
+                        close = Some(id);
+                        ui.close();
+                    }
+                });
+                if cresp.clicked() || resp.middle_clicked() {
+                    close = Some(id);
+                } else if resp.clicked() {
+                    clicked = Some(id);
+                }
+            }
+            if active_changed && let Some(rect) = active_rect {
+                ui.scroll_to_rect(rect, None);
+            }
+            active_rect
+        });
 
     let p = ui.painter();
-    p.rect_filled(strip, 0.0, theme::mix(th.surface(), th.background, 0.35));
     // Línea base a todo el ancho, salvo bajo la pestaña activa (se funde con
     // el contenido).
-    let border = Stroke::new(1.0, th.border());
     let border_y = strip.bottom() - 0.5;
-    match active_rect {
-        Some(a) => {
-            p.hline(egui::Rangef::new(strip.left(), a.left()), border_y, border);
-            p.hline(egui::Rangef::new(a.right(), strip.right()), border_y, border);
+    let visible_active = scroll.inner.map(|a| {
+        (a.left().clamp(viewport.left(), viewport.right()), a.right().clamp(viewport.left(), viewport.right()))
+    });
+    match visible_active {
+        Some((left, right)) => {
+            p.hline(egui::Rangef::new(strip.left(), left), border_y, border);
+            p.hline(egui::Rangef::new(right, strip.right()), border_y, border);
         }
         None => {
             p.hline(strip.x_range(), border_y, border);
         }
     }
 
-    let top_round = egui::CornerRadius { nw: RADIUS as u8, ne: RADIUS as u8, sw: 0, se: 0 };
-    for (i, (&id, &tr)) in ids.iter().zip(rects.iter()).enumerate() {
-        let resp = ui.interact(tr, Id::new(("strip_tab", id)), Sense::click());
-        let hovered = ui.rect_contains_pointer(tr);
-        let active = Some(id) == active_id;
-        if active {
-            // Fondo = fondo del panel; borde 1 px arriba/izquierda/derecha.
-            p.rect_filled(tr, top_round, th.background);
-            let l = tr.left() + 0.5;
-            let r = tr.right() - 0.5;
-            let t = tr.top() + 0.5;
-            let mut pts = vec![egui::pos2(l, tr.bottom())];
-            let steps = 6;
-            for k in 0..=steps {
-                let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
-                pts.push(egui::pos2(l + RADIUS - RADIUS * a.cos(), t + RADIUS - RADIUS * a.sin()));
-            }
-            for k in 0..=steps {
-                let a = std::f32::consts::FRAC_PI_2 * k as f32 / steps as f32;
-                pts.push(egui::pos2(r - RADIUS + RADIUS * a.sin(), t + RADIUS - RADIUS * a.cos()));
-            }
-            pts.push(egui::pos2(r, tr.bottom()));
-            p.add(egui::Shape::line(pts, border));
-        } else if hovered {
-            p.rect_filled(tr, top_round, theme::mix(th.surface(), th.foreground, 0.06));
+    if overflows {
+        let offset = scroll.state.offset().x;
+        let max_offset = (scroll.content_size.x - scroll.inner_rect.width()).max(0.0);
+        let band_y = egui::Rangef::new(strip.top() + TOP_GAP, strip.bottom() - 1.0);
+        if offset > 0.5 {
+            let band = Rect::from_x_y_ranges(egui::Rangef::new(viewport.left(), viewport.left() + FADE_W), band_y);
+            paint_edge_fade(p, band, strip_bg, FadeSide::Left);
         }
-
-        let color = if active { th.foreground } else { th.muted() };
-        let text_x = tr.left() + PAD_X + ICON_W + GAP;
-        let close_center = tr.right() - PAD_X - CLOSE_W * 0.5;
-        let close_rect = Rect::from_center_size(
-            egui::pos2(close_center, tr.center().y),
-            vec2(CLOSE_W, CLOSE_W),
-        );
-        let text_max = (close_rect.left() - 6.0 - text_x).max(20.0);
-        p.text(
-            egui::pos2(tr.left() + PAD_X, tr.center().y),
-            Align2::LEFT_CENTER,
-            ">_",
-            font.clone(),
-            if active { th.accent } else { th.muted() },
-        );
-        let title = crate::sidebar::truncate_right(ui.painter(), &titles[i], font.clone(), color, text_max);
-        p.text(egui::pos2(text_x, tr.center().y), Align2::LEFT_CENTER, title, font.clone(), color);
-
-        let cresp = ui.interact(close_rect, Id::new(("strip_close", id)), Sense::click());
-        // La × siempre visible en la pestaña activa; en las demás, al pasar el mouse.
-        if hovered || active {
-            widgets::paint_close(ui.painter(), close_rect, &th, cresp.hovered());
-        }
-        resp.context_menu(|ui| {
-            ui.set_min_width(170.0);
-            if ui.button("Sacar del workspace").clicked() {
-                ungroup = Some(id);
-                ui.close();
-            }
-            if ui.button("Cerrar pestaña").clicked() {
-                close = Some(id);
-                ui.close();
-            }
-        });
-        if cresp.clicked() || resp.middle_clicked() {
-            close = Some(id);
-        } else if resp.clicked() {
-            clicked = Some(id);
+        if offset < max_offset - 0.5 {
+            let band = Rect::from_x_y_ranges(egui::Rangef::new(viewport.right() - FADE_W, viewport.right()), band_y);
+            paint_edge_fade(p, band, strip_bg, FadeSide::Right);
         }
     }
 
     let plus_rect = Rect::from_center_size(
-        egui::pos2(x + 4.0 + (PLUS_W - 4.0) * 0.5, strip.top() + TOP_GAP + (HEIGHT - TOP_GAP - 1.0) * 0.5),
+        egui::pos2(
+            viewport.right() + 4.0 + (PLUS_W - 4.0) * 0.5,
+            strip.top() + TOP_GAP + (HEIGHT - TOP_GAP - 1.0) * 0.5,
+        ),
         vec2(PLUS_W - 4.0, PLUS_W - 4.0),
     );
     let presp = ui.interact(plus_rect, Id::new("strip_plus"), Sense::click());
@@ -208,5 +262,74 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     }
     if plus {
         app.new_tab_in(&ctx, None, Some(wi));
+    }
+}
+
+fn paint_edge_fade(painter: &egui::Painter, band: Rect, color: Color32, side: FadeSide) {
+    let (left, right) = match side {
+        FadeSide::Left => (color, Color32::TRANSPARENT),
+        FadeSide::Right => (Color32::TRANSPARENT, color),
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(band.left_top(), left);
+    mesh.colored_vertex(band.right_top(), right);
+    mesh.colored_vertex(band.right_bottom(), right);
+    mesh.colored_vertex(band.left_bottom(), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
+fn fit_widths(natural: &[f32], budget: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= budget {
+        return natural.to_vec();
+    }
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut remaining = budget;
+    let mut cap = MIN_W;
+    for (i, &w) in sorted.iter().enumerate() {
+        let even_share = remaining / (sorted.len() - i) as f32;
+        if w > even_share {
+            cap = even_share;
+            break;
+        }
+        remaining -= w;
+    }
+    let cap = cap.max(MIN_W);
+    natural.iter().map(|&w| w.min(cap).max(MIN_W)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn total(widths: &[f32]) -> f32 {
+        widths.iter().sum()
+    }
+
+    #[test]
+    fn keeps_natural_widths_when_they_fit() {
+        assert_eq!(fit_widths(&[150.0, 200.0], 400.0), vec![150.0, 200.0]);
+    }
+
+    #[test]
+    fn shrinks_widest_tabs_first_to_fill_budget() {
+        let widths = fit_widths(&[120.0, 240.0, 240.0], 480.0);
+        assert_eq!(widths, vec![120.0, 180.0, 180.0]);
+    }
+
+    #[test]
+    fn never_shrinks_below_min_width_so_strip_overflows() {
+        let widths = fit_widths(&[200.0; 10], 600.0);
+        assert!(widths.iter().all(|&w| w == MIN_W));
+        assert!(total(&widths) > 600.0);
+    }
+
+    #[test]
+    fn fills_budget_exactly_when_shrinking_is_enough() {
+        let widths = fit_widths(&[240.0, 115.0], 300.0);
+        assert!((total(&widths) - 300.0).abs() < 0.01);
+        assert!(widths.iter().all(|&w| w >= MIN_W));
     }
 }
