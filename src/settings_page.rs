@@ -33,6 +33,14 @@ const SECTIONS: &[(SettingsPage, &str)] = &[
 
 /// Padding vertical de cada fila de ajuste.
 const ROW_PAD_Y: f32 = 10.0;
+/// Alto uniforme mínimo de las filas de ajuste.
+const ROW_H: f32 = 56.0;
+/// Alto de los botones de la página de ajustes y padding horizontal.
+const BUTTON_H: f32 = 26.0;
+const BUTTON_PAD_X: f32 = 12.0;
+/// Margen a izquierda y derecha de la columna de contenido, y ancho máximo.
+const CONTENT_MARGIN: f32 = 24.0;
+const CONTENT_MAX_W: f32 = 1100.0;
 
 /// Inter de la página de ajustes: familia proporcional, escalada con la
 /// preferencia de fuente del terminal (~13.5 px con el tamaño por defecto).
@@ -108,8 +116,18 @@ fn switch(ui: &mut Ui, th: &Theme, on: &mut bool, id: Id) {
     let _ = id;
 }
 
+/// Ancho de un botón de ajustes: texto + 12 px de padding a cada lado.
+fn settings_button_width(ui: &Ui, font: &FontId, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+        + 2.0 * BUTTON_PAD_X
+}
+
 /// Botón real de la página de ajustes: borde de 1 px, radio 6, padding
-/// 6×12 y texto en `color`. El hover tiñe el fondo con un 12 % del color.
+/// 12 px horizontal, 26 px de alto y texto en `color`. El hover tiñe el
+/// fondo con un 12 % del color.
 fn settings_button(
     ui: &mut Ui,
     th: &Theme,
@@ -118,14 +136,8 @@ fn settings_button(
     color: Color32,
     id: Id,
 ) -> bool {
-    let width = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), color)
-        .size()
-        .x
-        + 24.0;
-    let height = font.size + 12.0;
-    let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let width = settings_button_width(ui, &font, label);
+    let (r, resp) = ui.allocate_exact_size(vec2(width, BUTTON_H), Sense::click());
     let bg = if resp.hovered() {
         theme::mix(th.surface(), color, 0.12)
     } else {
@@ -160,7 +172,7 @@ fn row_inner(
         .layout(label.to_string(), lf, th.foreground, text_w);
     let dg = desc.map(|d| ui.painter().layout(d.to_string(), df, th.muted(), text_w));
     let text_h = lg.size().y + dg.as_ref().map_or(0.0, |g| g.size().y + 2.0);
-    let row_h = (text_h + 2.0 * ROW_PAD_Y).max(44.0); // altura mínima para que el control entre bien
+    let row_h = (text_h + 2.0 * ROW_PAD_Y).max(ROW_H);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
     let y = r.top() + ROW_PAD_Y;
     let lh = lg.size().y;
@@ -169,12 +181,12 @@ fn row_inner(
         ui.painter()
             .galley(pos2(r.left(), y + lh + 2.0), g, th.muted());
     }
-    // Zona del control: 190 px de ancho, borde derecho común en r.right() - 4,
-    // centrada verticalmente en la fila completa.
+    // Zona del control: 190 px de ancho, borde derecho común en r.right()
+    // (el mismo de los divisores), centrada verticalmente en la fila completa.
     let control_w = 190.0;
     let control_r = Rect::from_min_max(
-        pos2(r.right() - control_w - 4.0, r.top()),
-        pos2(r.right() - 4.0, r.bottom()),
+        pos2(r.right() - control_w, r.top()),
+        pos2(r.right(), r.bottom()),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -423,10 +435,12 @@ fn account_row(
     mono_value: bool,
 ) -> bool {
     let lf = inter(app, 0.0);
-    let (r, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), lf.size + 2.0 * ROW_PAD_Y),
-        Sense::hover(),
-    );
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), lf.clone(), th.foreground)
+        .size()
+        .x;
     ui.painter().text(
         r.left_center(),
         Align2::LEFT_CENTER,
@@ -434,8 +448,35 @@ fn account_row(
         lf,
         th.foreground,
     );
-    let value_right = r.right() - 116.0;
-    let value_left = (r.right() - 316.0).max(r.left() + 130.0);
+    // El botón va pegado al borde derecho; el valor, 12 px a su izquierda
+    // (o al borde derecho si la fila no tiene control).
+    let mut clicked = false;
+    let mut value_right = r.right();
+    if let Some(caption) = button {
+        let bf = inter(app, -1.0);
+        let bw = settings_button_width(ui, &bf, caption);
+        let b = Rect::from_min_max(
+            pos2(r.right() - bw, r.center().y - BUTTON_H / 2.0),
+            pos2(r.right(), r.center().y + BUTTON_H / 2.0),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(b)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                clicked = settings_button(
+                    ui,
+                    th,
+                    bf,
+                    caption,
+                    th.foreground,
+                    Id::new(("account_button", label)),
+                );
+            },
+        );
+        value_right = b.left() - 12.0;
+    }
+    let value_left = r.left() + label_w + 24.0;
     let font = if mono_value {
         app.ui_font(-1.0)
     } else {
@@ -446,7 +487,7 @@ fn account_row(
         value,
         font.clone(),
         th.foreground,
-        value_right - value_left,
+        (value_right - value_left).max(40.0),
     );
     let vr = Rect::from_min_max(pos2(value_left, r.top()), pos2(value_right, r.bottom()));
     let _ = ui
@@ -459,28 +500,6 @@ fn account_row(
         font,
         th.foreground,
     );
-    let mut clicked = false;
-    if let Some(caption) = button {
-        let b = Rect::from_min_max(
-            pos2(value_right + 8.0, r.center().y - 11.0),
-            pos2(r.right(), r.center().y + 11.0),
-        );
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(b)
-                .layout(Layout::right_to_left(Align::Center)),
-            |ui| {
-                clicked = settings_button(
-                    ui,
-                    th,
-                    inter(app, -1.0),
-                    caption,
-                    th.foreground,
-                    Id::new(("account_button", label)),
-                );
-            },
-        );
-    }
     ui.painter()
         .hline(r.x_range(), r.bottom() + 1.0, Stroke::new(1.0, th.border()));
     clicked
@@ -530,12 +549,17 @@ fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rec
         "Déjalo vacío para calcularlas a partir de tu nombre.",
         |ui| {
             let font = inter(app, 0.0);
-            ui.add(
+            let w = &mut ui.visuals_mut().widgets;
+            for v in [&mut w.inactive, &mut w.hovered] {
+                v.bg_stroke = Stroke::new(1.0, th.border());
+            }
+            ui.add_sized(
+                [60.0, BUTTON_H],
                 egui::TextEdit::singleline(&mut custom)
                     .font(font)
                     .char_limit(2)
                     .hint_text(crate::model::name_initials(name))
-                    .desired_width(60.0)
+                    .vertical_align(Align::Center)
                     .horizontal_align(Align::Center),
             );
         },
@@ -1256,9 +1280,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
 
     // ------------------------------------------------------------ contenido
     let outer = egui::Rect::from_min_max(pos2(body.min.x + nav_w, body.top()), body.max);
-    let inner_w = (outer.width() - 64.0).min(720.0).max(160.0);
+    // Columna a todo el ancho del panel: mismo margen a ambos lados (la barra
+    // de scroll ocupa parte del derecho, ver SCROLL_GAP).
+    let inner_w = (outer.width() - 2.0 * CONTENT_MARGIN + SCROLL_GAP)
+        .min(CONTENT_MAX_W + SCROLL_GAP)
+        .max(160.0);
     let content = egui::Rect::from_min_size(
-        pos2(outer.left() + 32.0, outer.top() + 24.0),
+        pos2(outer.left() + CONTENT_MARGIN, outer.top() + 24.0),
         vec2(inner_w, (outer.height() - 48.0).max(40.0)),
     );
     let title = SECTIONS
