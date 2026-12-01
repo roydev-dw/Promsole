@@ -6,6 +6,7 @@
 mod app;
 mod approval_ui;
 mod code_regions;
+mod closed_tabs;
 mod cmdcheck;
 mod context;
 mod control;
@@ -71,7 +72,8 @@ fn main() -> eframe::Result<()> {
     let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
     // Modo de depuración: abre el menú del + de la barra lateral.
     let hover_tooltip = args.iter().any(|a| a == "--hover-tooltip");
-    let open_new_menu = args.iter().any(|a| a == "--open-new-menu");
+    let open_new_menu = args.iter().any(|a| a == "--open-new-menu" || a == "--open-plus-menu" || a == "--open-closed-submenu");
+    let open_closed_submenu = args.iter().any(|a| a == "--open-closed-submenu");
 
     let debug_picker = args
         .iter()
@@ -205,6 +207,7 @@ fn main() -> eframe::Result<()> {
                 app.demo_workspace_single(&cc.egui_ctx);
             }
             app.debug_new_menu = open_new_menu;
+            app.debug_closed_submenu = open_closed_submenu;
             app.debug_bell = open_bell;
             app.debug_hover_tooltip = hover_tooltip;
             app.debug_theme_filter = theme_filter;

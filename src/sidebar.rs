@@ -214,17 +214,82 @@ fn menu_row(
     shortcut: Option<&str>,
     icon: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 28.0), Sense::click());
-    if resp.hovered() {
+    menu_row_ex(ui, th, label, shortcut, icon, true, false).clicked()
+}
+
+/// Fila de menú con opciones: `enabled = false` la pinta en gris y no
+/// responde; `arrow` agrega la flecha › de submenú a la derecha.
+fn menu_row_ex(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    label: &str,
+    shortcut: Option<&str>,
+    icon: impl FnOnce(&egui::Painter, Rect, Color32),
+    enabled: bool,
+    arrow: bool,
+) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(270.0), 28.0), sense);
+    let open = arrow && egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(resp.id));
+    if enabled && (resp.hovered() || open) {
         ui.painter().rect_filled(rect, 5.0, th.surface2());
     }
+    let color = if enabled { th.foreground } else { th.muted().gamma_multiply(0.6) };
     let font = FontId::proportional(13.0);
-    icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)), th.foreground);
-    ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), th.foreground);
+    icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)), color);
+    ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
     if let Some(sc) = shortcut {
-        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, sc, font, th.muted());
+        let c = if enabled { th.muted() } else { th.muted().gamma_multiply(0.6) };
+        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, sc, font, c);
     }
-    resp.clicked()
+    if arrow {
+        let c = th.muted();
+        let m = pos2(rect.right() - 14.0, rect.center().y);
+        let st = Stroke::new(1.5, c);
+        ui.painter().line_segment([m + vec2(-2.0, -4.0), m + vec2(2.0, 0.0)], st);
+        ui.painter().line_segment([m + vec2(2.0, 0.0), m + vec2(-2.0, 4.0)], st);
+    }
+    resp
+}
+
+/// Submenú «Pestañas cerradas»: devuelve `Some(Some(i))` al elegir una
+/// entrada, `Some(None)` al pedir «Borrar historial».
+fn closed_submenu(ui: &mut egui::Ui, th: &Theme, list: &[crate::closed_tabs::ClosedTab]) -> Option<Option<usize>> {
+    let mut out = None;
+    ui.set_min_width(300.0);
+    ui.set_max_width(300.0);
+    if list.is_empty() {
+        let (rect, _) = ui.allocate_exact_size(vec2(300.0, 32.0), Sense::hover());
+        ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "No hay pestañas cerradas", FontId::proportional(13.0), th.muted());
+        return None;
+    }
+    let now = chrono::Utc::now().timestamp();
+    for (i, e) in list.iter().take(crate::closed_tabs::MENU_ENTRIES).enumerate() {
+        let (rect, resp) = ui.allocate_exact_size(vec2(300.0, 44.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 5.0, th.surface2());
+        }
+        icons::terminal(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)), th.foreground);
+        let tx = rect.left() + 32.0;
+        let maxw = rect.right() - 10.0 - tx;
+        let title = widgets::truncate_right(ui.painter(), &e.title, FontId::proportional(13.0), th.foreground, maxw);
+        ui.painter().text(pos2(tx, rect.center().y - 8.0), Align2::LEFT_CENTER, title, FontId::proportional(13.0), th.foreground);
+        let sub = format!("{} · {}", short_path(&e.cwd), crate::closed_tabs::ago_text(now, e.closed_at));
+        let sub = widgets::truncate_left(ui.painter(), &sub, FontId::proportional(11.5), th.muted(), maxw);
+        ui.painter().text(pos2(tx, rect.center().y + 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), th.muted());
+        if resp.clicked() {
+            out = Some(Some(i));
+            ui.close();
+        }
+    }
+    ui.add_space(2.0);
+    let (line, _) = ui.allocate_exact_size(vec2(300.0, 1.0), Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, th.border()));
+    if menu_row(ui, th, "Borrar historial", None, icons::close) {
+        out = Some(None);
+        ui.close();
+    }
+    out
 }
 
 /// Título de la fila: personalizado > programa en pantalla/ejecución > carpeta actual.
@@ -417,8 +482,12 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&presp));
                 }
                 let mut choice: Option<bool> = None; // Some(false) = pestaña, Some(true) = workspace
-                egui::Popup::menu(&presp).width(220.0).show(|ui| {
-                    ui.set_min_width(220.0);
+                let mut reopen: Option<usize> = None;
+                let mut clear_closed = false;
+                let closed = app.closed_tabs.clone();
+                let open_sub = app.debug_closed_submenu && app.frames >= 70;
+                egui::Popup::menu(&presp).width(270.0).show(|ui| {
+                    ui.set_min_width(270.0);
                     if menu_row(ui, &th, "Nueva pestaña", Some(&widgets::shortcut_label("⌘T")), icons::plus) {
                         choice = Some(false);
                         ui.close();
@@ -427,11 +496,42 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         choice = Some(true);
                         ui.close();
                     }
+                    ui.add_space(3.0);
+                    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width().max(270.0), 1.0), Sense::hover());
+                    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, th.border()));
+                    ui.add_space(3.0);
+                    let has = !closed.is_empty();
+                    let r = menu_row_ex(ui, &th, "Reabrir pestaña cerrada", Some(&widgets::shortcut_label("⇧⌘T")), icons::terminal, has, false);
+                    if has && r.clicked() {
+                        reopen = Some(0);
+                        ui.close();
+                    }
+                    let sub = menu_row_ex(ui, &th, "Pestañas cerradas", None, icons::clock, true, true);
+                    if open_sub {
+                        // Depuración: egui sólo abre el submenú con el mouse encima;
+                        // lo marcamos como «visible» para que no se reinicie.
+                        let sid = egui::containers::menu::SubMenu::id_from_widget_id(sub.id);
+                        egui::containers::menu::MenuState::mark_shown(ui.ctx(), sid);
+                        egui::containers::menu::MenuState::from_ui(ui, |st, _| st.open_item = Some(sid));
+                    }
+                    if let Some(r) = egui::containers::menu::SubMenu::new().show(ui, &sub, |ui| closed_submenu(ui, &th, &closed)) {
+                        match r.inner {
+                            Some(Some(i)) => reopen = Some(i),
+                            Some(None) => clear_closed = true,
+                            None => {}
+                        }
+                    }
                 });
                 match choice {
                     Some(false) => app.new_tab(&ctx, None),
                     Some(true) => app.new_workspace(&ctx),
                     None => {}
+                }
+                if let Some(i) = reopen {
+                    app.reopen_closed(i, &ctx);
+                }
+                if clear_closed {
+                    app.clear_closed_tabs();
                 }
             }
             app.tab_filter = tab_filter;
