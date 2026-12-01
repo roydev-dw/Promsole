@@ -1,5 +1,11 @@
 # Novedades de Promsole
 
+## 0.1.9
+
+- Notificaciones de macOS al terminar un comando, con sonido y una marca en la pestaña; se activan en Configuración, donde eliges desde cuántos segundos avisar. Gracias a @jonathanleivag (#6).
+- La barra de pestañas se desplaza hacia el lado cuando hay muchas, con la rueda o la barra de scroll. Gracias a @jonathanleivag (#5).
+- Tus alias y funciones del shell se reconocen como comandos válidos al escribir. Gracias a @jonathanleivag (#7).
+
 ## 0.1.8
 
 - Arrastra archivos o carpetas desde Finder a la ventana y se pega su ruta, lista para usar en el prompt o en el programa que esté corriendo. Gracias a @jonathanleivag (#4).
