@@ -157,6 +157,8 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         // La × siempre visible en la pestaña activa; en las demás, al pasar el mouse.
         if hovered || active {
             widgets::paint_close(ui.painter(), close_rect, &th, cresp.hovered());
+        } else if let Some(&mark) = app.finish_marks.get(&id) {
+            p.circle_filled(close_rect.center(), 3.5, crate::sidebar::finish_mark_color(&th, mark));
         }
         resp.context_menu(|ui| {
             ui.set_min_width(170.0);

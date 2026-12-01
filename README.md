@@ -5,6 +5,7 @@ Terminal moderna para macOS inspirada en Warp, con estilo Neovim: bloques de com
 ## Funciones
 
 - **Bloques de comandos**: cada comando muestra su carpeta, rama git, hora, duración y código de salida, con historial navegable, búsqueda y sugerencias.
+- **Aviso al terminar un comando**: notificación de macOS con sonido, rebote del ícono en el Dock y un punto en la pestaña (verde si salió bien, rojo si falló) hasta que la miras. Se activa o desactiva, y se fija la duración mínima, en Configuración → Funciones → Avisos.
 - **Paneles divididos** con un shell real (zsh o bash) en cada uno; muévete entre ellos con ⌘⌥ + flechas.
 - **Pestañas con nombre y color** propios. Arrastra una pestaña sobre el centro de otra tarjeta de la barra lateral para formar un **workspace**; suéltala en los bordes para reordenar.
 - **Selectores estilo Telescope** para carpetas, ramas y versiones de Node desde los chips de contexto: escribe para filtrar, ↑/↓ para navegar, Enter para elegir y Esc para cerrar.

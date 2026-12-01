@@ -98,6 +98,7 @@ struct Row {
     branch: String,
     color: Option<usize>,
     running: bool,
+    finish_mark: Option<crate::notify::FinishMark>,
     insertions: usize,
     deletions: usize,
 }
@@ -147,6 +148,7 @@ fn build_rows(app: &App, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
             if item.workspace.is_some() && title.is_empty() {
                 title = "Workspace".to_string();
             }
+            let finish_mark = crate::notify::combined_mark(item.tab_ids.iter().map(|id| app.finish_marks.get(id).copied()));
             Some((
                 i,
                 Row {
@@ -159,6 +161,7 @@ fn build_rows(app: &App, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
                     branch,
                     color,
                     running,
+                    finish_mark,
                     insertions,
                     deletions,
                 },
@@ -279,6 +282,15 @@ pub(crate) fn truncate_right(p: &egui::Painter, text: &str, font: FontId, color:
 
 /// Fondo y borde de una tarjeta, según color, estado activo y hover.
 /// Versión pastel del color de pestaña `c` (mitad hacia el blanco).
+const FINISH_DOT_GAP: f32 = 12.0;
+
+pub(crate) fn finish_mark_color(th: &Theme, mark: crate::notify::FinishMark) -> Color32 {
+    match mark {
+        crate::notify::FinishMark::Succeeded => th.success(),
+        crate::notify::FinishMark::Failed => th.error(),
+    }
+}
+
 fn tab_pastel(th: &Theme, c: usize) -> Color32 {
     theme::mix(th.ansi[c], Color32::WHITE, 0.45)
 }
@@ -548,8 +560,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let badge_w = badge.as_ref().map(|b| {
                         ui.painter().layout_no_wrap(b.clone(), path_font.clone(), th.muted()).size().x + 8.0
                     }).unwrap_or(0.0);
+                    let ws_mark_reserve = if is_ws && row.finish_mark.is_some() { FINISH_DOT_GAP } else { 0.0 };
                     let title_max = if is_ws {
-                        (badge_right - badge_w - 8.0 - text_x).max(20.0)
+                        (badge_right - badge_w - 8.0 - ws_mark_reserve - text_x).max(20.0)
                     } else {
                         text_max
                     };
@@ -608,6 +621,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let cresp = ui.interact(close_rect, id.with("close"), Sense::click());
                     if row.running && !is_ws {
                         ui.painter().circle_filled(pos2(dot_x, title_y), 3.0, th.accent);
+                    } else if let Some(mark) = row.finish_mark {
+                        let mark_x = if is_ws { badge_right - badge_w - 3.0 } else { dot_x };
+                        ui.painter().circle_filled(pos2(mark_x, title_y), 3.5, finish_mark_color(&th, mark));
                     }
                     if hovered {
                         widgets::paint_close(ui.painter(), close_rect, &th, cresp.hovered());

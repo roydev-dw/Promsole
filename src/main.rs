@@ -16,6 +16,7 @@ mod icons;
 mod macos_titlebar;
 mod model;
 mod mouse;
+mod notify;
 mod overlays;
 mod pane_ui;
 mod shell;
