@@ -15,7 +15,7 @@ use crate::app::{ACTIONS, Action, App, SettingsPage};
 use crate::fonts::{medium, semibold};
 use crate::icons;
 use crate::model::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_STEP,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_STEP, NOTIFY_MIN_SECS_MAX, NOTIFY_MIN_SECS_STEP,
     MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, Settings,
 };
 use crate::shell;
@@ -889,6 +889,40 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         |ui| switch(ui, th, &mut s.close_on_exit, Id::new("set_close_on_exit")),
     );
 
+    section_heading(ui, th, "Avisos");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Avisar cuando termina un comando",
+        "Notificación del sistema con sonido, rebote del ícono en el Dock y un punto en la pestaña: verde si salió bien, rojo si falló.",
+        |ui| switch(ui, th, &mut s.notify_on_finish, Id::new("set_notify_on_finish")),
+    );
+
+    if s.notify_on_finish {
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "Duración mínima del comando",
+            "Solo avisa si el comando tardó al menos este tiempo. 0 s avisa de todos.",
+            |ui| {
+                stepper(
+                    ui,
+                    app,
+                    th,
+                    &mut s.notify_min_secs,
+                    0.0,
+                    NOTIFY_MIN_SECS_MAX,
+                    NOTIFY_MIN_SECS_STEP,
+                    Id::new("set_notify_min_secs"),
+                    |v| format!("{v:.0} s"),
+                );
+            },
+        );
+    }
+
     section_heading(ui, th, "Reanudación");
 
     row_with_desc(
@@ -1298,6 +1332,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.close_on_exit != app.settings.close_on_exit
         || s.import_shell_history != app.settings.import_shell_history
         || s.check_updates != app.settings.check_updates
+        || s.notify_on_finish != app.settings.notify_on_finish
+        || (s.notify_min_secs - app.settings.notify_min_secs).abs() > f32::EPSILON
         || s.initials != app.settings.initials;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {

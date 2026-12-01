@@ -90,6 +90,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     let strip_bg = theme::mix(th.surface(), th.background, 0.35);
     ui.painter().rect_filled(strip, 0.0, strip_bg);
 
+    let finish_marks = app.finish_marks.clone();
     let workspace_id = app.workspaces[wi].id;
     let last_active_key = Id::new(("strip_last_active", workspace_id));
     let active_changed = ctx.data_mut(|d| {
@@ -172,6 +173,8 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                 // La × siempre visible en la pestaña activa; en las demás, al pasar el mouse.
                 if hovered || active {
                     widgets::paint_close(&p, close_rect, &th, cresp.hovered());
+                } else if let Some(&mark) = finish_marks.get(&id) {
+                    p.circle_filled(close_rect.center(), 3.5, crate::sidebar::finish_mark_color(&th, mark));
                 }
                 resp.context_menu(|ui| {
                     ui.set_min_width(170.0);

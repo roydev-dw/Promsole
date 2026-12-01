@@ -316,6 +316,7 @@ pub struct App {
     pub bell_open: bool,
     pub bell_anchor: Option<egui::Rect>,
     pub debug_bell: bool,
+    pub finish_marks: HashMap<u64, crate::notify::FinishMark>,
     /// Depuración: mantiene el puntero sobre el chip de carpeta (tooltip fijo).
     pub debug_hover_tooltip: bool,
     /// Depuración: filtro de temas inicial en Configuración.
@@ -420,6 +421,7 @@ impl App {
             bell_open: false,
             bell_anchor: None,
             debug_bell: false,
+            finish_marks: HashMap::new(),
             debug_hover_tooltip: false,
             debug_theme_filter: None,
             frames: 0,
@@ -2120,6 +2122,7 @@ impl App {
         let mut finished: Vec<(String, i32)> = Vec::new();
         let mut finished_panes: Vec<PaneId> = Vec::new();
         let mut exited_panes: Vec<PaneId> = Vec::new();
+        let mut completions: Vec<(PaneId, crate::notify::CommandCompletion)> = Vec::new();
         let mut changed = false;
         // Presupuesto total por cuadro entre todos los paneles.
         let deadline = std::time::Instant::now() + PUMP_FRAME_BUDGET;
@@ -2133,6 +2136,7 @@ impl App {
                 changed = true;
             }
             backlog |= p.shell.as_ref().is_some_and(|s| s.backlog);
+            completions.extend(p.completions.drain(..).map(|c| (pid, c)));
             if should_close_on_shell_exit(
                 was_alive,
                 p.alive(),
@@ -2155,6 +2159,7 @@ impl App {
         for (c, code) in finished {
             self.update_history_exit(&c, code);
         }
+        self.announce_completions(completions, ctx);
         // Un bloque nuevo puede haber cambiado el estado git del panel.
         for pid in finished_panes {
             if let Some(p) = self.panes.get_mut(&pid) {
@@ -2169,6 +2174,49 @@ impl App {
         }
         if changed {
             self.dirty = true;
+        }
+    }
+
+    fn announce_completions(
+        &mut self,
+        completions: Vec<(PaneId, crate::notify::CommandCompletion)>,
+        ctx: &egui::Context,
+    ) {
+        let mut announced = false;
+        for (pid, completion) in completions {
+            if !crate::notify::should_notify(
+                self.settings.notify_on_finish,
+                self.settings.notify_min_secs,
+                &completion,
+            ) {
+                continue;
+            }
+            if let Some(tab_id) = self.tab_of_pane(pid).map(|i| self.tabs[i].id) {
+                let mark = crate::notify::merge_mark(self.finish_marks.get(&tab_id).copied(), completion.exit_code);
+                self.finish_marks.insert(tab_id, mark);
+            }
+            crate::notify::send_system_notification(&crate::notify::notification_content(&completion));
+            announced = true;
+        }
+        if announced {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+    }
+
+    fn clear_seen_finish_marks(&mut self, ctx: &egui::Context) {
+        if self.finish_marks.is_empty() {
+            return;
+        }
+        let tabs = &self.tabs;
+        self.finish_marks.retain(|id, _| tabs.iter().any(|t| t.id == *id));
+        let window_focused = ctx.input(|i| i.viewport().focused) == Some(true);
+        if let Some(active_id) = self.tabs.get(self.active).map(|t| t.id)
+            && window_focused
+            && !self.settings_selected
+        {
+            self.finish_marks.remove(&active_id);
         }
     }
 
@@ -2222,6 +2270,7 @@ impl eframe::App for App {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_all(ctx);
+        self.clear_seen_finish_marks(ctx);
         self.handle_control(ctx);
         self.handle_dropped_files(ctx);
         for p in self.panes.values_mut() {
