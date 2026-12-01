@@ -182,6 +182,22 @@ fn split_command_lines<F: Fn(&str) -> f32>(
     lines
 }
 
+fn command_fits_inline<F: Fn(&str) -> f32>(text: &str, width: F, available_w: f32) -> bool {
+    !text.contains('\n') && width(text) <= available_w
+}
+
+struct BlockHeader {
+    prefix: Arc<egui::Galley>,
+    command: Arc<egui::Galley>,
+    command_offset: egui::Vec2,
+}
+
+impl BlockHeader {
+    fn height(&self) -> f32 {
+        self.prefix.size().y.max(self.command_offset.y + self.command.size().y)
+    }
+}
+
 fn command_job(
     p: &egui::Painter,
     text: &str,
@@ -231,7 +247,7 @@ fn block_header_galleys(
     info: &str,
     show_info: bool,
     extra_right: f32,
-) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
+) -> BlockHeader {
     let content_w = header_content_width(width);
     let mut prefix = LayoutJob::default();
     prefix.wrap.max_width = content_w;
@@ -313,10 +329,19 @@ fn block_header_galleys(
         0.0
     };
     let first_w = (content_w - indent - info_w - extra_right - 8.0).max(48.0);
-    let rest_w = (content_w - indent).max(48.0);
-    let job = command_job(p, &block.command, font, th.foreground, first_w, rest_w);
-    let cg = ctx.fonts_mut(|f| f.layout_job(job));
-    (pg, cg)
+    let width_of = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), th.foreground).size().x;
+    if command_fits_inline(&block.command, width_of, first_w) {
+        let rest_w = (content_w - indent).max(48.0);
+        let job = command_job(p, &block.command, font, th.foreground, first_w, rest_w);
+        let command = ctx.fonts_mut(|f| f.layout_job(job));
+        return BlockHeader { prefix: pg, command, command_offset: vec2(indent, 0.0) };
+    }
+    let lead = width_of(" ");
+    let below_w = (content_w - lead).max(48.0);
+    let job = command_job(p, &block.command, font, th.foreground, below_w, below_w);
+    let command = ctx.fonts_mut(|f| f.layout_job(job));
+    let command_offset = vec2(lead, pg.size().y);
+    BlockHeader { prefix: pg, command, command_offset }
 }
 
 /// (filas, columnas) del pty para un área ya libre de statusline/editor.
@@ -563,7 +588,7 @@ fn draw_block(
     // Winbar: ` ~/ruta (git:rama)  comando`, con sangría colgante para que las
     // continuaciones del comando empiecen donde empieza el comando y usen todo
     // el ancho del panel (la metadata sólo vive en la primera línea).
-    let (header_prefix, header_cmd) = block_header_galleys(
+    let header = block_header_galleys(
         &ctx,
         ui.painter(),
         th,
@@ -575,7 +600,7 @@ fn draw_block(
         show_info,
         exit_w,
     );
-    let header_h = header_prefix.size().y.max(header_cmd.size().y);
+    let header_h = header.height();
 
     let out_g = match live {
         Some(buf) => cached_galley(
@@ -643,12 +668,12 @@ fn draw_block(
         let mut y = rect.top() + pad_y;
         p.galley(
             pos2(rect.left() + PAD_X, y),
-            header_prefix.clone(),
+            header.prefix.clone(),
             th.foreground,
         );
         p.galley(
-            pos2(rect.left() + PAD_X + header_prefix.size().x, y),
-            header_cmd.clone(),
+            pos2(rect.left() + PAD_X, y) + header.command_offset,
+            header.command.clone(),
             th.foreground,
         );
         if show_info || !exit_label.is_empty() {
@@ -1629,7 +1654,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
             .and_then(|p| p.running.as_ref())
             .map_or(2.0 * pad_y, |b| {
                 let info = block_info_text(b, None);
-                let (pg, cg) = block_header_galleys(
+                let header = block_header_galleys(
                     ui.ctx(),
                     ui.painter(),
                     &th,
@@ -1641,7 +1666,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     true,
                     0.0,
                 );
-                pg.size().y.max(cg.size().y) + BLOCK_GAP + 2.0 * pad_y
+                header.height() + BLOCK_GAP + 2.0 * pad_y
             })
     } else {
         0.0
@@ -1660,7 +1685,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                 .and_then(|p| p.running.as_ref())
                 .map_or(2.0 * pad_y, |b| {
                     let info = block_info_text(b, None);
-                    let (pg, cg) = block_header_galleys(
+                    let header = block_header_galleys(
                         ui.ctx(),
                         ui.painter(),
                         &th,
@@ -1672,7 +1697,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                         true,
                         0.0,
                     );
-                    pg.size().y.max(cg.size().y) + BLOCK_GAP + pad_y
+                    header.height() + BLOCK_GAP + pad_y
                 });
         let grid_top = (blocks_rect.bottom() - pad_y - rows as f32 * cs.y)
             .max((blocks_rect.top() + header_h).min(blocks_rect.bottom() - cs.y));
@@ -2999,6 +3024,26 @@ fn complete(app: &mut App, id: PaneId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn monospace_width(s: &str) -> f32 {
+        s.chars().count() as f32 * 8.0
+    }
+
+    #[test]
+    fn short_command_stays_next_to_the_prompt() {
+        assert!(command_fits_inline("npm run dev", monospace_width, 200.0));
+    }
+
+    #[test]
+    fn long_command_moves_below_the_prompt() {
+        let command = "dbx Dockerfile.staging thesone/haddacloud-mfe-global-form:release_29102026_8aab686 --push";
+        assert!(!command_fits_inline(command, monospace_width, 400.0));
+    }
+
+    #[test]
+    fn multiline_command_moves_below_the_prompt() {
+        assert!(!command_fits_inline("echo a\necho b", monospace_width, 400.0));
+    }
 
     #[test]
     fn texto_de_programas_cumple_contraste_minimo() {
