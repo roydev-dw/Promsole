@@ -73,7 +73,9 @@ fn host() -> String {
     }
     if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         std::thread::spawn(|| {
-            let h = Command::new("hostname")
+            let mut cmd = Command::new("hostname");
+            crate::updates::hide_console(&mut cmd);
+            let h = cmd
                 .arg("-s")
                 .output()
                 .ok()

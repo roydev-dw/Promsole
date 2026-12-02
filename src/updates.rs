@@ -150,13 +150,14 @@ fn fetch_latest() -> Result<Release, String> {
     parse_release(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "respuesta inválida".into())
 }
 
+/// Sin esto, cada proceso hijo abre una consola que parpadea (la app no tiene consola en release).
 #[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
+pub(crate) fn hide_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 }
 #[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
+pub(crate) fn hide_console(_cmd: &mut Command) {}
 
 // ------------------------------------------------- método de instalación
 
