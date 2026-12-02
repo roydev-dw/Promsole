@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.13
+
+- Las notificaciones ahora aparecen aunque Promsole esté en primer plano.
+- El aviso dice qué terminó y dónde: "✓ Terminó: npm run build · En mi-proyecto · tardó 12 s" o "✗ Falló: …" con el código de salida.
+
 ## 0.1.12
 
 - Las notificaciones al terminar un comando ahora son nativas de macOS: al hacerles clic se abre Promsole, ya no el Editor de Scripts.
