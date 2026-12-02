@@ -50,6 +50,16 @@ fn main() -> eframe::Result<()> {
         }
         std::process::exit(control::client::run_cli(&args[2..]));
     }
+    if args.iter().any(|a| a == "--test-notification") {
+        notify::send_system_notification(&notify::NotificationContent {
+            title: "✓ Comando terminado".to_string(),
+            body: "Notificación de prueba de Promsole".to_string(),
+            sound: "Glass",
+        });
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        return Ok(());
+    }
+
     let screenshot = args
         .iter()
         .position(|a| a == "--screenshot")

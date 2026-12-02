@@ -69,9 +69,89 @@ pub fn osascript_args(content: &NotificationContent) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::{mpsc, Once};
+#[cfg(target_os = "macos")]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "macos")]
+use block2::RcBlock;
+#[cfg(target_os = "macos")]
+use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
+use objc2_app_kit::NSSound;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSError, NSBundle, NSString};
+#[cfg(target_os = "macos")]
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
+};
+
+#[cfg(target_os = "macos")]
+fn native_notification_content(content: &NotificationContent) -> Retained<UNMutableNotificationContent> {
+    let native = UNMutableNotificationContent::new();
+    native.setTitle(&NSString::from_str(&content.title));
+    native.setBody(&NSString::from_str(&content.body));
+    native
+}
+
+#[cfg(target_os = "macos")]
+fn native_notification_identifier() -> String {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    format!("app.promsole.Promsole.{timestamp}.{sequence}")
+}
+
+#[cfg(target_os = "macos")]
+fn request_native_authorization(center: &UNUserNotificationCenter) {
+    static REQUEST_AUTHORIZATION: Once = Once::new();
+    REQUEST_AUTHORIZATION.call_once(|| {
+        let (done_tx, done_rx) = mpsc::channel();
+        let completion = RcBlock::new(move |_: Bool, _: *mut NSError| {
+            let _ = done_tx.send(());
+        });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &completion,
+        );
+        // Sólo espera en el hilo de notificaciones; la interfaz sigue libre.
+        let _ = done_rx.recv();
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn send_native_notification(content: &NotificationContent) {
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    request_native_authorization(&center);
+    let identifier = NSString::from_str(&native_notification_identifier());
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+        &identifier,
+        &native_notification_content(content),
+        None,
+    );
+    center.addNotificationRequest_withCompletionHandler(&request, None);
+
+    // El contenido no lleva sonido: así conservamos Glass/Basso por resultado.
+    if let Some(sound) = NSSound::soundNamed(&NSString::from_str(content.sound)) {
+        sound.play();
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn send_system_notification(content: &NotificationContent) {
-    let args = osascript_args(content);
+    let content = content.clone();
     std::thread::spawn(move || {
+        if NSBundle::mainBundle().bundleIdentifier().is_some() {
+            send_native_notification(&content);
+            return;
+        }
+
+        // `cargo run` no tiene bundle: UserNotifications lanzaría una excepción.
+        let args = osascript_args(&content);
         let _ = std::process::Command::new("/usr/bin/osascript")
             .args(&args)
             .stdin(std::process::Stdio::null())
@@ -167,6 +247,25 @@ mod tests {
         let command_part = content.body.split(" · ").next().unwrap();
         assert_eq!(command_part.chars().count(), 81);
         assert!(command_part.ends_with('…'));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_content_preserves_title_and_body() {
+        let content = NotificationContent {
+            title: "✓ Comando terminado".into(),
+            body: "cargo test · 1.0s".into(),
+            sound: "Glass",
+        };
+        let native = native_notification_content(&content);
+        assert_eq!(native.title().to_string(), content.title);
+        assert_eq!(native.body().to_string(), content.body);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_notification_identifiers_are_unique() {
+        assert_ne!(native_notification_identifier(), native_notification_identifier());
     }
 
     #[test]
