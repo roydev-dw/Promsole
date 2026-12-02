@@ -2267,11 +2267,21 @@ impl App {
             ) {
                 continue;
             }
-            if let Some(tab_id) = self.tab_of_pane(pid).map(|i| self.tabs[i].id) {
+            let mut place = None;
+            if let Some(i) = self.tab_of_pane(pid) {
+                let tab_id = self.tabs[i].id;
                 let mark = crate::notify::merge_mark(self.finish_marks.get(&tab_id).copied(), completion.exit_code);
                 self.finish_marks.insert(tab_id, mark);
+                place = self.tabs[i].custom_title.clone().filter(|t| !t.trim().is_empty());
             }
-            crate::notify::send_system_notification(&crate::notify::notification_content(&completion));
+            let place = place.or_else(|| {
+                let pane = self.panes.get(&pid)?;
+                pane.cwd.file_name().map(|n| n.to_string_lossy().into_owned())
+            });
+            crate::notify::send_system_notification(&crate::notify::notification_content(
+                &completion,
+                place.as_deref(),
+            ));
             announced = true;
         }
         if announced {

@@ -51,11 +51,13 @@ fn main() -> eframe::Result<()> {
         std::process::exit(control::client::run_cli(&args[2..]));
     }
     if args.iter().any(|a| a == "--test-notification") {
-        notify::send_system_notification(&notify::NotificationContent {
-            title: "✓ Comando terminado".to_string(),
-            body: "Notificación de prueba de Promsole".to_string(),
-            sound: "Glass",
-        });
+        let sample = notify::CommandCompletion {
+            command: "cargo build --release".to_string(),
+            exit_code: 0,
+            elapsed_secs: 12.0,
+            used_alt_screen: false,
+        };
+        notify::send_system_notification(&notify::notification_content(&sample, Some("terminal-studio")));
         std::thread::sleep(std::time::Duration::from_secs(3));
         return Ok(());
     }
