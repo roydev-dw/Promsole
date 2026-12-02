@@ -1190,8 +1190,8 @@ fn forward_mouse(
                 modifiers,
             } = e
             {
-                if modifiers.shift || !grid_rect.contains(p) {
-                    continue; // Shift + clic selecciona texto
+                if modifiers.shift || modifiers.command || !grid_rect.contains(p) {
+                    continue; // Shift + clic selecciona texto; ⌘ + clic abre enlaces
                 }
                 let c = cell(p);
                 if last != Some(c) {
@@ -1232,8 +1232,8 @@ fn forward_mouse(
                 modifiers,
             } = e
             {
-                if modifiers.shift {
-                    continue; // Shift + clic selecciona texto, como iTerm
+                if modifiers.shift || modifiers.command {
+                    continue; // Shift + clic selecciona texto, como iTerm; ⌘ + clic abre enlaces
                 }
                 if !grid_rect.contains(pos) {
                     continue;
@@ -1265,9 +1265,11 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
     if focused && app.overlay == Overlay::None {
         forward_keys(app, ui, id);
     }
+    let editor_cmd = app.settings.editor_command.clone();
     let Some(pane) = app.panes.get_mut(&id) else {
         return;
     };
+    let link_cwd = pane.cwd.clone();
     let Some(shell) = pane.shell.as_mut() else {
         return;
     };
@@ -1377,6 +1379,20 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
         );
     }
     painter.galley(inner.min, galley.clone(), th.foreground);
+    // ⌘+clic sobre un enlace de la pantalla en vivo (también pantalla
+    // alternativa): subrayado, mano y apertura; forward_mouse ignora esos clics.
+    if ui.input(|i| i.modifiers.command) && app.overlay == Overlay::None {
+        let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| inner.contains(*p));
+        if let Some((range, target)) =
+            hover.and_then(|p| link_in_galley(&galley, p - inner.min, &link_cwd))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            paint_link_underline(&painter, &galley, inner.min, range, th.foreground);
+            if ui.input(|i| i.pointer.primary_clicked()) {
+                crate::links::open_link(&target, &link_cwd, &editor_cmd);
+            }
+        }
+    }
     if !screen.hide_cursor() && focused {
         let (cr, cc) = screen.cursor_position();
         // Usa la misma fila del galley que pinta el texto (origen LEFT_TOP),
