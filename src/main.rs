@@ -13,6 +13,7 @@ mod control;
 mod fonts;
 mod git;
 mod icons;
+mod links;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
 mod model;
