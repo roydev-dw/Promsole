@@ -947,6 +947,17 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         );
     }
 
+    section_heading(ui, th, "Portapapeles");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Permitir que los programas copien al portapapeles (OSC 52)",
+        "Los programas pueden usar OSC 52 para escribir texto en el portapapeles. Nunca se responde a las lecturas.",
+        |ui| switch(ui, th, &mut s.allow_osc52, Id::new("set_allow_osc52")),
+    );
+
     section_heading(ui, th, "Reanudación");
 
     row_with_desc(
@@ -1362,7 +1373,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.check_updates != app.settings.check_updates
         || s.notify_on_finish != app.settings.notify_on_finish
         || (s.notify_min_secs - app.settings.notify_min_secs).abs() > f32::EPSILON
-        || s.initials != app.settings.initials;
+        || s.initials != app.settings.initials
+        || s.allow_osc52 != app.settings.allow_osc52;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {
             app.history.reimport_if_missing();
