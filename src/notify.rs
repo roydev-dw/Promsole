@@ -29,18 +29,24 @@ pub fn should_notify(enabled: bool, min_secs: f32, completion: &CommandCompletio
         && completion.elapsed_secs >= f64::from(min_secs)
 }
 
-pub fn notification_content(completion: &CommandCompletion) -> NotificationContent {
+pub fn notification_content(completion: &CommandCompletion, place: Option<&str>) -> NotificationContent {
     let succeeded = completion.exit_code == 0;
-    let title = if succeeded {
-        "✓ Comando terminado".to_string()
+    let summary = command_summary(&completion.command);
+    let duration = crate::pane_ui::fmt_duration(completion.elapsed_secs);
+    let place = place.map(str::trim).filter(|p| !p.is_empty());
+    let (title, body) = if succeeded {
+        let body = match place {
+            Some(place) => format!("En {place} · tardó {duration}"),
+            None => format!("Tardó {duration}"),
+        };
+        (format!("✓ Terminó: {summary}"), body)
     } else {
-        format!("✗ Comando falló (salida {})", completion.exit_code)
+        let body = match place {
+            Some(place) => format!("Salida {} · en {place} · tardó {duration}", completion.exit_code),
+            None => format!("Salida {} · tardó {duration}", completion.exit_code),
+        };
+        (format!("✗ Falló: {summary}"), body)
     };
-    let body = format!(
-        "{} · {}",
-        command_summary(&completion.command),
-        crate::pane_ui::fmt_duration(completion.elapsed_secs)
-    );
     NotificationContent { title, body, sound: if succeeded { SUCCESS_SOUND } else { FAILURE_SOUND } }
 }
 
@@ -76,19 +82,76 @@ use std::sync::{mpsc, Once};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
-use objc2::runtime::Bool;
+use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+#[cfg(target_os = "macos")]
+use objc2::{define_class, msg_send, AnyThread};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSSound;
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSError, NSBundle, NSString};
 #[cfg(target_os = "macos")]
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
+
+#[cfg(target_os = "macos")]
+define_class!(
+    // Sin este delegado macOS no muestra el banner si la app está en primer plano.
+    #[unsafe(super(NSObject))]
+    #[name = "PromsoleNotificationDelegate"]
+    struct NotificationDelegate;
+
+    unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn will_present(
+            &self,
+            _center: &UNUserNotificationCenter,
+            _notification: &UNNotification,
+            completion_handler: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+        ) {
+            // Sin Sound: el sonido lo reproduce NSSound según el resultado.
+            completion_handler
+                .call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List,));
+        }
+
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn did_receive_response(
+            &self,
+            _center: &UNUserNotificationCenter,
+            _response: &UNNotificationResponse,
+            completion_handler: &DynBlock<dyn Fn()>,
+        ) {
+            completion_handler.call(());
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+struct DelegateHandle(Retained<NotificationDelegate>);
+
+// El delegado no tiene estado y sus métodos sólo llaman al handler recibido.
+#[cfg(target_os = "macos")]
+unsafe impl Send for DelegateHandle {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for DelegateHandle {}
+
+#[cfg(target_os = "macos")]
+fn install_notification_delegate(center: &UNUserNotificationCenter) {
+    // El centro guarda el delegado de forma débil: lo mantenemos vivo aquí.
+    static DELEGATE: std::sync::OnceLock<DelegateHandle> = std::sync::OnceLock::new();
+    let handle = DELEGATE.get_or_init(|| {
+        let this = NotificationDelegate::alloc();
+        DelegateHandle(unsafe { msg_send![this, init] })
+    });
+    center.setDelegate(Some(ProtocolObject::from_ref(&*handle.0)));
+}
 
 #[cfg(target_os = "macos")]
 fn native_notification_content(content: &NotificationContent) -> Retained<UNMutableNotificationContent> {
@@ -110,6 +173,7 @@ fn native_notification_identifier() -> String {
 fn request_native_authorization(center: &UNUserNotificationCenter) {
     static REQUEST_AUTHORIZATION: Once = Once::new();
     REQUEST_AUTHORIZATION.call_once(|| {
+        install_notification_delegate(center);
         let (done_tx, done_rx) = mpsc::channel();
         let completion = RcBlock::new(move |_: Bool, _: *mut NSError| {
             let _ = done_tx.send(());
@@ -219,42 +283,52 @@ mod tests {
     }
 
     #[test]
-    fn success_content_has_command_duration_and_success_sound() {
-        let content = notification_content(&completion("npm run build", 0, 12.0));
-        assert_eq!(content.title, "✓ Comando terminado");
-        assert_eq!(content.body, "npm run build · 12.0s");
+    fn success_content_has_command_place_duration_and_success_sound() {
+        let content = notification_content(&completion("npm run build", 0, 12.0), Some("web"));
+        assert_eq!(content.title, "✓ Terminó: npm run build");
+        assert_eq!(content.body, "En web · tardó 12.0s");
         assert_eq!(content.sound, "Glass");
     }
 
     #[test]
     fn failure_content_shows_exit_code_and_failure_sound() {
-        let content = notification_content(&completion("cargo test", 101, 75.0));
-        assert_eq!(content.title, "✗ Comando falló (salida 101)");
-        assert_eq!(content.body, "cargo test · 1m 15s");
+        let content = notification_content(&completion("cargo test", 101, 75.0), Some("api"));
+        assert_eq!(content.title, "✗ Falló: cargo test");
+        assert_eq!(content.body, "Salida 101 · en api · tardó 1m 15s");
         assert_eq!(content.sound, "Basso");
     }
 
     #[test]
-    fn body_uses_only_first_line_of_multiline_commands() {
-        let content = notification_content(&completion("echo a\necho b", 0, 0.5));
-        assert_eq!(content.body, "echo a … · 500ms");
+    fn title_uses_only_first_line_of_multiline_commands() {
+        let content = notification_content(&completion("echo a\necho b", 0, 0.5), None);
+        assert_eq!(content.title, "✓ Terminó: echo a …");
+        assert_eq!(content.body, "Tardó 500ms");
     }
 
     #[test]
-    fn body_truncates_long_commands() {
+    fn title_truncates_long_commands() {
         let long = "x".repeat(200);
-        let content = notification_content(&completion(&long, 0, 1.0));
-        let command_part = content.body.split(" · ").next().unwrap();
+        let content = notification_content(&completion(&long, 0, 1.0), None);
+        let command_part = content.title.strip_prefix("✓ Terminó: ").unwrap();
         assert_eq!(command_part.chars().count(), 81);
         assert!(command_part.ends_with('…'));
+    }
+
+    #[test]
+    fn content_without_place_omits_it() {
+        let blank = notification_content(&completion("ls", 0, 2.0), Some("  "));
+        assert_eq!(blank.body, "Tardó 2.0s");
+        let failed = notification_content(&completion("make", 2, 2.0), None);
+        assert_eq!(failed.title, "✗ Falló: make");
+        assert_eq!(failed.body, "Salida 2 · tardó 2.0s");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn native_content_preserves_title_and_body() {
         let content = NotificationContent {
-            title: "✓ Comando terminado".into(),
-            body: "cargo test · 1.0s".into(),
+            title: "✓ Terminó: cargo test".into(),
+            body: "En web · tardó 1.0s".into(),
             sound: "Glass",
         };
         let native = native_notification_content(&content);
