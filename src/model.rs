@@ -854,6 +854,14 @@ pub struct Settings {
     /// (`ESC ]52;c;<base64> ST`). Nunca se responde a lecturas (`?`).
     #[serde(default = "default_allow_osc52")]
     pub allow_osc52: bool,
+    /// Comando para abrir archivos con ⌘+clic. `{file}` y `{line}` se
+    /// sustituyen; `{line}` vale 1 si el enlace no trae línea.
+    #[serde(default = "default_editor_command")]
+    pub editor_command: String,
+}
+
+fn default_editor_command() -> String {
+    crate::links::DEFAULT_EDITOR_COMMAND.to_string()
 }
 
 fn default_notify_on_finish() -> bool {
@@ -929,6 +937,7 @@ impl Default for Settings {
             notify_on_finish: true,
             notify_min_secs: 0.0,
             allow_osc52: true,
+            editor_command: default_editor_command(),
         }
     }
 }
@@ -1198,6 +1207,12 @@ mod tests {
         assert!(Settings::default().allow_osc52);
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.allow_osc52);
+    }
+
+    #[test]
+    fn editor_command_tiene_valor_por_defecto() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.editor_command, "code -g {file}:{line}");
     }
 
     #[test]

@@ -958,6 +958,30 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         |ui| switch(ui, th, &mut s.allow_osc52, Id::new("set_allow_osc52")),
     );
 
+    section_heading(ui, th, "Enlaces");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Comando para abrir archivos",
+        "Usa {file} y {line}.",
+        |ui| {
+            let font = inter(app, 0.0);
+            let w = &mut ui.visuals_mut().widgets;
+            for v in [&mut w.inactive, &mut w.hovered] {
+                v.bg_stroke = Stroke::new(1.0, th.border());
+            }
+            ui.add_sized(
+                [240.0, BUTTON_H],
+                egui::TextEdit::singleline(&mut s.editor_command)
+                    .font(font)
+                    .hint_text(crate::links::DEFAULT_EDITOR_COMMAND)
+                    .vertical_align(Align::Center),
+            );
+        },
+    );
+
     section_heading(ui, th, "Reanudación");
 
     row_with_desc(
@@ -1374,7 +1398,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.notify_on_finish != app.settings.notify_on_finish
         || (s.notify_min_secs - app.settings.notify_min_secs).abs() > f32::EPSILON
         || s.initials != app.settings.initials
-        || s.allow_osc52 != app.settings.allow_osc52;
+        || s.allow_osc52 != app.settings.allow_osc52
+        || s.editor_command != app.settings.editor_command;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {
             app.history.reimport_if_missing();
