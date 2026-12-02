@@ -24,7 +24,9 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Ejecuta git sin avisos interactivos ni bloqueos de índice y con tope de
 /// tiempo: si git no termina en `GIT_TIMEOUT` se mata y se devuelve `None`.
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let mut child = Command::new("git")
+    let mut cmd = Command::new("git");
+    crate::updates::hide_console(&mut cmd);
+    let mut child = cmd
         .arg("-C")
         .arg(cwd)
         .args(args)

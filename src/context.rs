@@ -203,7 +203,9 @@ fn apply_branch_pick(app: &mut App, ctx: &egui::Context, branch: String) {
                 .unwrap_or_default();
             let ctx_bg = ctx.clone();
             std::thread::spawn(move || {
-                let outcome = std::process::Command::new("git")
+                let mut cmd = std::process::Command::new("git");
+                crate::updates::hide_console(&mut cmd);
+                let outcome = cmd
                     .env("GIT_TERMINAL_PROMPT", "0")
                     .env("GIT_OPTIONAL_LOCKS", "0")
                     .arg("-C")
