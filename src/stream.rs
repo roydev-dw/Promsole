@@ -20,6 +20,69 @@ pub fn osc_color_reply(code: u8, color: Color32, bell_terminated: bool) -> Vec<u
     .into_bytes()
 }
 
+/// Tamaño máximo admitido para el texto de un OSC 52 (1 MiB): un programa no
+/// debería usar el portapapeles como canal de transferencia.
+const MAX_OSC52_BYTES: usize = 1024 * 1024;
+
+/// Decodificador base64 mínimo, sin dependencias nuevas. Acepta el alfabeto
+/// estándar, padding opcional y `=` sólo al final; descarta payloads que
+/// pasarían el límite antes de reservar memoria.
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut pad = 0;
+    while input.get(input.len().wrapping_sub(1 + pad)).copied() == Some(b'=') {
+        pad += 1;
+    }
+    if pad > 2 || (pad > 0 && input.len() % 4 != 0) {
+        return None;
+    }
+    let data_len = input.len() - pad;
+    let groups = data_len / 4;
+    let rem = data_len % 4;
+    if rem == 1 {
+        return None;
+    }
+    let out_len = groups * 3 + match rem {
+        0 => 0,
+        2 => 1,
+        _ => 2,
+    };
+    if out_len > MAX_OSC52_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(out_len);
+    let mut acc: u32 = 0;
+    let mut n = 0;
+    for &b in &input[..data_len] {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v as u32;
+        n += 1;
+        if n == 4 {
+            out.push((acc >> 16) as u8);
+            out.push((acc >> 8) as u8);
+            out.push(acc as u8);
+            acc = 0;
+            n = 0;
+        }
+    }
+    match n {
+        0 => {}
+        2 => out.push((acc >> 4) as u8),
+        3 => {
+            out.push((acc >> 10) as u8);
+            out.push((acc >> 2) as u8);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// Stream state of one shell: the output of the running command (if any)
 /// plus markers collected while parsing, in order.
 pub struct Stream {
@@ -40,6 +103,8 @@ pub struct Stream {
     palette: Palette,
     /// Respuestas pendientes de escribir al pty (el parser no tiene el writer).
     pub replies: Vec<u8>,
+    /// Texto recibido por OSC 52, pendiente de copiar al portapapeles.
+    pending_clipboard: Option<String>,
 }
 
 impl Default for Stream {
@@ -55,6 +120,7 @@ impl Default for Stream {
             rows: 0,
             palette: theme::by_name("Dark").palette(),
             replies: Vec::new(),
+            pending_clipboard: None,
         }
     }
 }
@@ -77,6 +143,11 @@ impl Stream {
         self.mouse_mode = MouseMode::Off;
         self.mouse_sgr = false;
         self.alt_scroll = true;
+    }
+
+    /// Toma el texto pendiente de OSC 52, si un programa pidió copiar algo.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
     }
 }
 
@@ -167,6 +238,16 @@ impl vte::Perform for Performer<'_> {
                 }
             }
             "6974" => self.s.markers.push(Marker::NodeVersion(s(1))),
+            "52" => {
+                // `ESC ]52;<selección>;<base64> ST`: copia al portapapeles. Se
+                // ignora la selección (c, p, vacía...) y la consulta `?`, para
+                // no filtrar nunca el contenido actual del portapapeles.
+                if s(2) != "?" {
+                    if let Some(text) = decode_base64(s(2).as_bytes()) {
+                        self.s.pending_clipboard = Some(String::from_utf8_lossy(&text).into_owned());
+                    }
+                }
+            }
             "0" | "2" => self.s.markers.push(Marker::Title(s(1))),
             _ => {}
         }
@@ -311,6 +392,46 @@ mod tests {
         expected.extend(osc_color_reply(4, pal.ansi[1], true));
         assert_eq!(st.replies, expected);
         assert_eq!(String::from_utf8_lossy(&st.replies), "\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\\x1b]12;rgb:aeae/cccc/fcfc\x07\x1b]4;rgb:f3f3/8b8b/a8a8\x07");
+    }
+
+    #[test]
+    fn osc_52_guarda_hola_decodificado() {
+        let mut st = run(b"\x1b]52;c;aG9sYQ==\x07");
+        assert_eq!(st.take_clipboard(), Some("hola".into()));
+    }
+
+    #[test]
+    fn osc_52_ignora_las_consultas_de_lectura() {
+        let mut st = run(b"\x1b]52;c;?\x07");
+        assert_eq!(st.take_clipboard(), None);
+        assert!(st.replies.is_empty());
+    }
+
+    #[test]
+    fn osc_52_con_terminador_st_guarda_hola() {
+        let mut st = run(b"\x1b]52;c;aG9sYQ==\x1b\\");
+        assert_eq!(st.take_clipboard(), Some("hola".into()));
+    }
+
+    #[test]
+    fn osc_52_descarta_payloads_de_mas_de_un_mib() {
+        let oversized = "A".repeat(1_398_104);
+        let mut st = run(format!("\x1b]52;c;{oversized}\x07").as_bytes());
+        assert_eq!(st.take_clipboard(), None);
+    }
+
+    #[test]
+    fn decodificador_base64_acepta_padding_y_rechaza_basura() {
+        assert_eq!(decode_base64(b"aG9sYQ=="), Some(b"hola".to_vec()));
+        assert_eq!(decode_base64(b"YWRpb3M"), Some(b"adios".to_vec()));
+        assert_eq!(decode_base64(b"a"), None);
+        assert_eq!(decode_base64(b"****"), None);
+    }
+
+    #[test]
+    fn osc_52_ultima_escritura_gana() {
+        let mut st = run(b"\x1b]52;c;aG9sYQ==\x07\x1b]52;p;YWRpb3M=\x07");
+        assert_eq!(st.take_clipboard(), Some("adios".into()));
     }
 
     #[test]

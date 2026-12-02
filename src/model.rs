@@ -850,9 +850,17 @@ pub struct Settings {
     pub notify_on_finish: bool,
     #[serde(default)]
     pub notify_min_secs: f32,
+    /// Permitir que un programa copie texto al portapapeles con OSC 52
+    /// (`ESC ]52;c;<base64> ST`). Nunca se responde a lecturas (`?`).
+    #[serde(default = "default_allow_osc52")]
+    pub allow_osc52: bool,
 }
 
 fn default_notify_on_finish() -> bool {
+    true
+}
+
+fn default_allow_osc52() -> bool {
     true
 }
 
@@ -920,6 +928,7 @@ impl Default for Settings {
             check_updates: true,
             notify_on_finish: true,
             notify_min_secs: 0.0,
+            allow_osc52: true,
         }
     }
 }
@@ -1182,6 +1191,13 @@ mod tests {
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.notify_on_finish);
         assert_eq!(s.notify_min_secs, 0.0);
+    }
+
+    #[test]
+    fn osc_52_esta_permitido_por_defecto() {
+        assert!(Settings::default().allow_osc52);
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.allow_osc52);
     }
 
     #[test]

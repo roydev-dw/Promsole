@@ -531,6 +531,7 @@ enum BlockEvent {
     Select(usize),
     CopyCommand(usize),
     CopyOutput(usize),
+    CopyMarkdown(usize),
     CopyBoth(usize),
     Reinput(usize),
     Rerun(usize),
@@ -763,6 +764,10 @@ fn draw_block(
                 events.push(BlockEvent::CopyOutput(index));
                 ui.close();
             }
+            if ui.button("Copiar como Markdown").clicked() {
+                events.push(BlockEvent::CopyMarkdown(index));
+                ui.close();
+            }
             ui.separator();
             if ui.button("Reingresar comando").clicked() {
                 events.push(BlockEvent::Reinput(index));
@@ -782,6 +787,18 @@ fn draw_block(
         });
     }
     rect
+}
+
+/// Comando y salida de un bloque como bloque de código Markdown. La cerca usa
+/// cuatro backticks cuando la salida contiene tres, para que no se corte antes
+/// de tiempo. El salto final de la salida se descarta.
+pub(crate) fn block_markdown(command: &str, output: &str) -> String {
+    let fence = if output.contains("```") { "````" } else { "```" };
+    let mut salida = output.trim_end_matches('\n').to_string();
+    if !salida.is_empty() {
+        salida.push('\n');
+    }
+    format!("{fence}sh\n$ {command}\n{salida}{fence}")
 }
 
 pub(crate) fn fmt_duration(secs: f64) -> String {
@@ -1879,6 +1896,12 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
             BlockEvent::CopyOutput(i) => {
                 if let Some(b) = pane.blocks.get(i) {
                     ui.ctx().copy_text(b.output.plain_text());
+                }
+            }
+            BlockEvent::CopyMarkdown(i) => {
+                if let Some(b) = pane.blocks.get(i) {
+                    ui.ctx()
+                        .copy_text(block_markdown(&b.command, &b.output.plain_text()));
                 }
             }
             BlockEvent::CopyBoth(i) => {
@@ -3065,6 +3088,23 @@ mod tests {
 
     fn monospace_width(s: &str) -> f32 {
         s.chars().count() as f32 * 8.0
+    }
+
+    #[test]
+    fn bloque_markdown_envuelve_comando_y_salida() {
+        assert_eq!(
+            block_markdown("echo hola", "hola\n"),
+            "```sh\n$ echo hola\nhola\n```"
+        );
+    }
+
+    #[test]
+    fn bloque_markdown_usa_cuatro_backticks_si_la_salida_los_tiene() {
+        let salida = "```py\nprint(1)\n```\n";
+        assert_eq!(
+            block_markdown("cat f", salida),
+            "````sh\n$ cat f\n```py\nprint(1)\n```\n````"
+        );
     }
 
     #[test]

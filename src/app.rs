@@ -45,6 +45,7 @@ pub enum Action {
     SelectNextBlock,
     CopyCommand,
     CopyOutput,
+    CopyMarkdown,
     ReinputCommand,
     ScrollTop,
     ScrollBottom,
@@ -129,6 +130,7 @@ pub const ACTIONS: &[ActionInfo] = &[
         "Copiar salida del bloque seleccionado",
         "⌘⌥⇧C",
     ),
+    a(Action::CopyMarkdown, "Copiar bloque como Markdown", ""),
     a(
         Action::ReinputCommand,
         "Reingresar comando seleccionado",
@@ -1782,15 +1784,17 @@ impl App {
                     }
                 }
             }
-            Action::CopyCommand | Action::CopyOutput => {
+            Action::CopyCommand | Action::CopyOutput | Action::CopyMarkdown => {
                 let text = self.focused_pane().and_then(|p| {
                     let b = p
                         .blocks
                         .get(p.selected_block.or(p.blocks.len().checked_sub(1))?)?;
-                    Some(if act == Action::CopyCommand {
-                        b.command.clone()
-                    } else {
-                        b.output.plain_text()
+                    Some(match act {
+                        Action::CopyCommand => b.command.clone(),
+                        Action::CopyMarkdown => {
+                            crate::pane_ui::block_markdown(&b.command, &b.output.plain_text())
+                        }
+                        _ => b.output.plain_text(),
                     })
                 });
                 if let Some(t) = text {
@@ -2203,6 +2207,9 @@ impl App {
         // Presupuesto total por cuadro entre todos los paneles.
         let deadline = std::time::Instant::now() + PUMP_FRAME_BUDGET;
         let mut backlog = false;
+        // OSC 52: lo que un programa pidió copiar al portapapeles este cuadro.
+        let allow_osc52 = self.settings.allow_osc52;
+        let mut osc52: Vec<String> = Vec::new();
         for p in self.panes.values_mut() {
             let before = p.blocks.len();
             let pid = p.id;
@@ -2210,6 +2217,11 @@ impl App {
             let started_ok = p.shell_started && p.spawn_error.is_none();
             if p.pump(deadline) {
                 changed = true;
+            }
+            if let Some(text) = p.shell.as_mut().and_then(|s| s.stream.take_clipboard()) {
+                if allow_osc52 {
+                    osc52.push(text);
+                }
             }
             backlog |= p.shell.as_ref().is_some_and(|s| s.backlog);
             completions.extend(p.completions.drain(..).map(|c| (pid, c)));
@@ -2231,6 +2243,9 @@ impl App {
         if backlog {
             // Quedó salida por procesar: seguir en el siguiente cuadro.
             ctx.request_repaint();
+        }
+        for text in osc52 {
+            ctx.copy_text(text);
         }
         for (c, code) in finished {
             self.update_history_exit(&c, code);
