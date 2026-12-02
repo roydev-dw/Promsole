@@ -1,5 +1,11 @@
 # Novedades de Promsole
 
+## 0.1.12
+
+- Las notificaciones al terminar un comando ahora son nativas de macOS: al hacerles clic se abre Promsole, ya no el Editor de Scripts.
+- Se mantienen los sonidos: Glass cuando el comando termina bien y Basso cuando falla.
+- La primera vez macOS te pide permiso para que Promsole muestre notificaciones.
+
 ## 0.1.11
 
 - Historial de pestañas cerradas en el menú +: "Reabrir pestaña cerrada" (⇧⌘T) y "Pestañas cerradas" con las últimas 10, su carpeta y hace cuánto las cerraste.
