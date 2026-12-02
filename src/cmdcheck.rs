@@ -204,12 +204,14 @@ fn probe_script(shell: &str) -> &'static str {
     }
 }
 
+#[cfg(not(windows))]
 #[derive(Debug, Default, PartialEq)]
 struct ProbeOutput {
     path_dirs: Vec<PathBuf>,
     names: Vec<String>,
 }
 
+#[cfg(not(windows))]
 fn parse_probe_output(out: &str) -> ProbeOutput {
     let mut probe = ProbeOutput::default();
     for line in out.lines() {
@@ -605,6 +607,8 @@ mod tests {
         }
     }
 
+    // Salida de `$SHELL -ilc`, que solo existe fuera de Windows (PATH con ':').
+    #[cfg(not(windows))]
     #[test]
     fn parse_probe_output_ignores_rc_noise() {
         let out = "✓ Set display.skin\n__TS_PATH__/usr/bin:/opt/homebrew/bin\nll='ls -la'\n__TS_NAME__dbx\n__TS_NAME__  \n";
