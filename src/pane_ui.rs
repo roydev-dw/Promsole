@@ -526,6 +526,72 @@ fn cached_galley(
     galley
 }
 
+/// Enlace bajo `pos` (coordenadas relativas al galley). Los archivos sólo
+/// cuentan si existen respecto de `cwd`.
+fn link_in_galley(
+    galley: &egui::Galley,
+    pos: egui::Vec2,
+    cwd: &std::path::Path,
+) -> Option<(Range<usize>, crate::links::LinkTarget)> {
+    use crate::links::{LinkTarget, find_links, resolve_file};
+    let mut idx = galley.cursor_from_pos(pos).index.0;
+    // El cursor cae entre caracteres: con el puntero en la mitad izquierda de
+    // un carácter ya apunta a él; en la derecha, al siguiente.
+    if idx > 0 && pos.x < galley.pos_from_cursor(CCursor::new(idx)).min.x {
+        idx -= 1;
+    }
+    let mut off = 0;
+    for line in galley.text().split('\n') {
+        let n = line.chars().count();
+        if idx >= off && idx < off + n {
+            return find_links(line).into_iter().find_map(|(r, t)| {
+                let r = r.start + off..r.end + off;
+                if !r.contains(&idx) {
+                    return None;
+                }
+                if let LinkTarget::File { path, .. } = &t {
+                    resolve_file(cwd, path)?;
+                }
+                Some((r, t))
+            });
+        }
+        off += n + 1;
+    }
+    None
+}
+
+/// Subraya un rango de caracteres del galley (respeta saltos por ancho).
+fn paint_link_underline(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    range: Range<usize>,
+    color: Color32,
+) {
+    // (y inferior, x0, x1) por fila visual.
+    let mut segs: Vec<(f32, f32, f32)> = Vec::new();
+    for i in range {
+        let a = galley.pos_from_cursor(CCursor::new(i));
+        let b = galley.pos_from_cursor(CCursor::new(i + 1));
+        let x1 = if (a.min.y - b.min.y).abs() < 0.5 {
+            b.min.x
+        } else {
+            a.max.x
+        };
+        match segs.last_mut() {
+            Some(s) if (s.0 - a.max.y).abs() < 0.5 => s.2 = x1.max(s.2),
+            _ => segs.push((a.max.y, a.min.x, x1)),
+        }
+    }
+    for (y, x0, x1) in segs {
+        painter.hline(
+            origin.x + x0..=origin.x + x1,
+            origin.y + y - 1.0,
+            Stroke::new(1.0, color),
+        );
+    }
+}
+
 /// What a block row asks the pane to do after it's drawn.
 enum BlockEvent {
     Select(usize),
@@ -557,6 +623,7 @@ fn draw_block(
     out_wrap: f32,
     line_h: f32,
     divider: bool,
+    editor_cmd: &str,
     events: &mut Vec<BlockEvent>,
 ) -> Rect {
     let width = ui.available_width();
@@ -646,6 +713,7 @@ fn draw_block(
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     let id = Id::new(("block", ui.id(), index));
     let resp = ui.interact(rect, id, Sense::click());
+    let mut link_opened = false;
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -727,11 +795,38 @@ fn draw_block(
         if !out_empty {
             y += gap;
             let out_rect = Rect::from_min_size(pos2(rect.left() + PAD_X, y), out_g.size());
+            // ⌘+clic (Ctrl+clic en Windows) abre el enlace bajo el puntero; con
+            // el enlace activo la salida no es seleccionable, para que el
+            // clic no empiece una selección.
+            let hover_link = if ui.input(|i| i.modifiers.command) {
+                ui.input(|i| i.pointer.hover_pos())
+                    .filter(|p| out_rect.contains(*p))
+                    .and_then(|p| {
+                        link_in_galley(&out_g, p - out_rect.min, std::path::Path::new(&block.cwd))
+                    })
+            } else {
+                None
+            };
             let lresp = ui.put(
                 out_rect,
-                egui::Label::new(egui::WidgetText::from(out_g.clone())).selectable(true),
+                egui::Label::new(egui::WidgetText::from(out_g.clone()))
+                    .selectable(hover_link.is_none()),
             );
-            if lresp.clicked() {
+            if let Some((range, target)) = &hover_link {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                paint_link_underline(
+                    ui.painter(),
+                    &out_g,
+                    out_rect.min,
+                    range.clone(),
+                    th.foreground,
+                );
+                if resp.clicked_by(PointerButton::Primary) {
+                    crate::links::open_link(target, std::path::Path::new(&block.cwd), editor_cmd);
+                    link_opened = true;
+                }
+            }
+            if lresp.clicked() && !link_opened {
                 events.push(BlockEvent::Select(index));
             }
             ui.advance_cursor_after_rect(rect);
@@ -747,7 +842,7 @@ fn draw_block(
     }
 
     if live.is_none() {
-        if resp.clicked() {
+        if resp.clicked() && !link_opened {
             events.push(BlockEvent::Select(index));
         }
         resp.context_menu(|ui| {
@@ -1742,6 +1837,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
     let timestamps = app.settings.show_block_timestamps;
     let adapt = app.settings.adapt_colors;
     let min_contrast = app.settings.min_contrast;
+    let editor_cmd = app.settings.editor_command.clone();
     let mut events: Vec<BlockEvent> = Vec::new();
     {
         let mut child = ui.new_child(
@@ -1801,6 +1897,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     output_wrap(cols, cs.x),
                     line_h,
                     i + 1 < n && pane.running.is_none(),
+                    &editor_cmd,
                     &mut events,
                 );
                 used += r.height();
@@ -1856,6 +1953,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     output_wrap(cols, cs.x),
                     line_h,
                     true,
+                    &editor_cmd,
                     &mut events,
                 );
                 used += r.height();
