@@ -30,6 +30,8 @@ const NULL_SINK: &str = "/dev/null";
 const CHECK_EVERY_SECS: i64 = 6 * 60 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const DISK_POLL: Duration = Duration::from_secs(5);
+/// Revisión del disco cuando nadie presionó «Actualizar» (p. ej. `brew upgrade` a mano).
+const IDLE_DISK_POLL: Duration = Duration::from_secs(60);
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(60 * 60);
 
 // ------------------------------------------------------------ versiones
@@ -85,6 +87,18 @@ pub fn bundle_path() -> Option<std::path::PathBuf> {
     exe.ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
         .map(Path::to_path_buf)
+}
+
+/// Cada cuánto revisar el disco: rápido si se espera una actualización,
+/// lento si hay bundle (macOS), nunca si no hay bundle.
+fn disk_poll_interval(watching: bool, has_bundle: bool) -> Option<Duration> {
+    if watching {
+        Some(DISK_POLL)
+    } else if has_bundle {
+        Some(IDLE_DISK_POLL)
+    } else {
+        None
+    }
 }
 
 /// Versión del bundle que hay ahora en disco (puede ser más nueva que la que corre).
@@ -553,12 +567,14 @@ impl State {
         {
             self.spawn(ctx);
         }
-        if self.watching && self.restart_pending.is_none() {
-            let due = self.last_disk_check.is_none_or(|t| t.elapsed() >= DISK_POLL);
-            if due {
-                self.check_disk();
+        if self.restart_pending.is_none() {
+            if let Some(every) = disk_poll_interval(self.watching, bundle_path().is_some()) {
+                let due = self.last_disk_check.is_none_or(|t| t.elapsed() >= every);
+                if due {
+                    self.check_disk();
+                }
+                ctx.request_repaint_after(every);
             }
-            ctx.request_repaint_after(DISK_POLL);
         }
         // Despierta de vez en cuando aunque la app esté quieta.
         ctx.request_repaint_after(Duration::from_secs(30));
@@ -940,6 +956,13 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_poll_interval_depends_on_watching_and_bundle() {
+        assert_eq!(disk_poll_interval(true, true), Some(DISK_POLL));
+        assert_eq!(disk_poll_interval(false, true), Some(IDLE_DISK_POLL));
+        assert_eq!(disk_poll_interval(false, false), None);
+    }
 
     #[test]
     fn texto_de_hace_n() {
