@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.15
+
+- Windows: la terminal ya no se queda congelada al abrir una pestaña. Promsole ahora responde la consulta de posición del cursor (`CSI 6n`) que ConPTY hace al arrancar (PR #9).
+- Los programas que preguntan la posición del cursor (fzf, apps hechas con crossterm, algunos prompts) ya reciben respuesta en todas las plataformas.
+
 ## 0.1.14
 
 - ⌘+clic (Ctrl+clic en Windows) abre enlaces: las URLs en el navegador y `archivo:línea` en tu editor (configúralo en Configuración → Enlaces).
