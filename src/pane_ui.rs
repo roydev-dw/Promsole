@@ -859,11 +859,14 @@ fn draw_block(
             } else {
                 None
             };
-            let lresp = ui.put(
-                out_rect,
-                egui::Label::new(egui::WidgetText::from(out_g.clone()))
-                    .selectable(hover_link.is_none()),
-            );
+            let mut label =
+                egui::Label::new(egui::WidgetText::from(out_g.clone())).selectable(hover_link.is_none());
+            if hover_link.is_some() {
+                // Sin selección, la etiqueta sólo escucha el hover: con un
+                // enlace bajo el puntero tiene que aceptar el clic.
+                label = label.sense(Sense::click());
+            }
+            let lresp = ui.put(out_rect, label);
             if let Some((range, target)) = &hover_link {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 paint_link_underline(
