@@ -252,6 +252,21 @@ impl vte::Perform for Performer<'_> {
                     }
                 }
             }
+            "8" => {
+                // OSC 8: hipervínculos. Formato: ESC ]8;<params>;<URI> ST
+                // vte divide en ';', así que params = ["8", params..., URI...].
+                // URI vacía (params[2] vacía) cierra el enlace actual.
+                if let Some(o) = self.out() {
+                    if s(2).is_empty() {
+                        o.clear_link();
+                    } else {
+                        // La URI puede contener ';', así que se re-une params[2..]
+                        let uri =
+                            params[2..].iter().map(|b| String::from_utf8_lossy(b)).collect::<Vec<_>>().join(";");
+                        o.set_link(&uri);
+                    }
+                }
+            }
             "0" | "2" => self.s.markers.push(Marker::Title(s(1))),
             _ => {}
         }
@@ -460,5 +475,67 @@ mod tests {
                 Marker::PromptStart
             ]
         );
+    }
+
+    /// Abre y cierra un hipervínculo OSC 8 con BEL; devuelve el buffer.
+    fn run_buf(bytes: &[u8]) -> OutputBuffer {
+        let mut st = Stream::default();
+        st.current = Some(OutputBuffer::new());
+        let mut p = vte::Parser::new();
+        p.advance(&mut Performer { s: &mut st }, bytes);
+        st.current.take().unwrap()
+    }
+
+    #[test]
+    fn osc8_abre_y_cierra_con_bel() {
+        // ESC]8;;https://example.com BEL texto ESC]8;; BEL
+        let buf = run_buf(b"\x1b]8;;https://example.com\x07enlace\x1b]8;;\x07");
+        let cells = &buf.lines[0];
+        assert_eq!(cells.len(), 6);
+        // Las 6 letras llevan linkSome(0).
+        for c in cells {
+            assert_eq!(c.style.link, Some(0), "celda {:?} perdió el enlace", c.ch);
+        }
+        assert_eq!(buf.links, vec!["https://example.com".to_string()]);
+    }
+
+    #[test]
+    fn osc8_abre_y_cierra_con_terminador_st() {
+        let buf = run_buf(b"\x1b]8;;https://a.com\x1b\\link\x1b]8;;\x1b\\");
+        assert_eq!(buf.lines[0].len(), 4);
+        for c in &buf.lines[0] {
+            assert_eq!(c.style.link, Some(0));
+        }
+        assert_eq!(buf.links, vec!["https://a.com".to_string()]);
+    }
+
+    #[test]
+    fn osc8_uri_con_punto_y_coma() {
+        let buf = run_buf(b"\x1b]8;;https://a.com/x;y\x07ab\x1b]8;;\x07");
+        assert_eq!(buf.links, vec!["https://a.com/x;y".to_string()]);
+        assert_eq!(buf.lines[0][0].style.link, Some(0));
+    }
+
+    #[test]
+    fn osc8_esquema_no_admitido_se_ignora_pero_cierra() {
+        // Sin enlace previo: el esquema no admitido simplemente no crea nada.
+        let buf = run_buf(b"\x1b]8;;ftp://x.com\x07ab\x1b]8;;\x07");
+        assert!(buf.links.is_empty());
+        assert_eq!(buf.lines[0][0].style.link, None);
+        // Con un enlace ya abierto, el esquema no admitido no lo rompe...
+        let buf = run_buf(b"\x1b]8;;https://a.com\x07ab\x1b]8;;ftp://x.com\x07cd");
+        assert_eq!(buf.lines[0][0].style.link, Some(0));
+        assert_eq!(buf.lines[0][2].style.link, Some(0));
+        // ...y la URI vacía de después sí cierra el enlace.
+        let buf = run_buf(b"\x1b]8;;https://a.com\x07ab\x1b]8;;ftp://x.com\x07cd\x1b]8;;\x07ef");
+        assert_eq!(buf.lines[0][0].style.link, Some(0));
+        assert_eq!(buf.lines[0][2].style.link, Some(0));
+        assert_eq!(buf.lines[0][4].style.link, None);
+    }
+
+    #[test]
+    fn osc8_sgr0_mantiene_el_enlace() {
+        let buf = run_buf(b"\x1b]8;;https://a.com\x07\x1b[0mm\x1b]8;;\x07");
+        assert_eq!(buf.lines[0][0].style.link, Some(0));
     }
 }

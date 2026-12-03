@@ -448,7 +448,7 @@ fn output_job(
     adapt: bool,
     min_contrast: f32,
     line_h: f32,
-) -> LayoutJob {
+) -> (LayoutJob, Vec<(Range<usize>, String)>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     job.wrap.break_anywhere = true;
@@ -479,7 +479,8 @@ fn output_job(
             job.append("\n", 0.0, fmt);
         }
     }
-    job
+    // Rangos OSC 8: la misma cuenta de caracteres que construyó el job.
+    (job, buf.osc8_ranges())
 }
 
 fn cached_galley(
@@ -517,11 +518,12 @@ fn cached_galley(
             return c.galley.clone();
         }
     }
-    let job = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
+    let (job, osc8_links) = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     *cache = Some(GalleyCache {
         key,
         galley: galley.clone(),
+        osc8_links,
     });
     galley
 }
@@ -798,11 +800,38 @@ fn draw_block(
             // ⌘+clic (Ctrl+clic en Windows) abre el enlace bajo el puntero; con
             // el enlace activo la salida no es seleccionable, para que el
             // clic no empiece una selección.
+            // Primero probamos los enlaces OSC 8 (índices en el texto del galley),
+            // y si no hay, caemos a la detección heurística de URLs/rutas.
+            let empty_links: Vec<(Range<usize>, String)> = Vec::new();
+            let osc8_links = block.cache.as_ref().map(|c| &c.osc8_links).unwrap_or(&empty_links);
             let hover_link = if ui.input(|i| i.modifiers.command) {
                 ui.input(|i| i.pointer.hover_pos())
                     .filter(|p| out_rect.contains(*p))
                     .and_then(|p| {
-                        link_in_galley(&out_g, p - out_rect.min, std::path::Path::new(&block.cwd))
+                        let idx = out_g.cursor_from_pos(p - out_rect.min).index.0;
+                        // Ajuste por cursor entre caracteres (igual que link_in_galley).
+                        let mut idx_adj = idx;
+                        if idx_adj > 0
+                            && p.x - out_rect.min.x < out_g.pos_from_cursor(CCursor::new(idx_adj)).min.x
+                        {
+                            idx_adj -= 1;
+                        }
+                        // Buscar en enlaces OSC 8 primero.
+                        osc8_links.iter().find_map(|(r, uri)| {
+                            if r.contains(&idx_adj) {
+                                Some((r.clone(), crate::links::LinkTarget::Url(uri.clone())))
+                            } else {
+                                None
+                            }
+                        })
+                        // Fallback: detección heurística.
+                        .or_else(|| {
+                            link_in_galley(
+                                &out_g,
+                                p - out_rect.min,
+                                std::path::Path::new(&block.cwd),
+                            )
+                        })
                     })
             } else {
                 None
@@ -821,7 +850,7 @@ fn draw_block(
                     range.clone(),
                     th.foreground,
                 );
-                if resp.clicked_by(PointerButton::Primary) {
+                if lresp.clicked_by(PointerButton::Primary) {
                     crate::links::open_link(target, std::path::Path::new(&block.cwd), editor_cmd);
                     link_opened = true;
                 }
@@ -1426,6 +1455,7 @@ fn vt_style(cell: &vt100::Cell) -> Style {
         italic: cell.italic(),
         underline: cell.underline(),
         inverse: cell.inverse(),
+        link: None,
     }
 }
 

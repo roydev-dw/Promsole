@@ -27,13 +27,16 @@ pub struct Style {
     pub underline: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub inverse: bool,
+    /// Índice en `OutputBuffer::links` (OSC 8). `None` = sin enlace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<u32>,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
     pub ch: char,
     pub style: Style,
@@ -68,7 +71,7 @@ pub fn display_skip(total: usize) -> usize {
 
 /// The output of one block: lines of styled cells with a cursor so that
 /// carriage returns, erase-line and simple cursor moves (progress bars) work.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OutputBuffer {
     pub lines: Vec<Vec<Cell>>,
     row: usize,
@@ -78,6 +81,9 @@ pub struct OutputBuffer {
     dropped: usize,
     /// Filas visibles del pty; lo que queda por encima es scrollback.
     screen_rows: usize,
+    /// URIs registradas por OSC 8; `Style::link` es un índice aquí.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
 }
 
 impl Default for OutputBuffer {
@@ -90,6 +96,7 @@ impl Default for OutputBuffer {
             version: 0,
             dropped: 0,
             screen_rows: 24,
+            links: Vec::new(),
         }
     }
 }
@@ -193,6 +200,94 @@ impl OutputBuffer {
 
     fn touch(&mut self) {
         self.version = self.version.wrapping_add(1);
+    }
+
+    /// Registra una URI de OSC 8 y devuelve su índice, o `None` si se ignora.
+    /// Reutiliza el último índice si la URI es idéntica. Límite: 10_000 enlaces
+    /// y 2048 bytes por URI. Sólo se aceptan esquemas http, https, file, mailto.
+    pub fn intern_link(&mut self, uri: &str) -> Option<u32> {
+        const MAX_LINKS: usize = 10_000;
+        const MAX_URI_LEN: usize = 2048;
+        if uri.len() > MAX_URI_LEN {
+            return None;
+        }
+        let allowed = uri.starts_with("http://")
+            || uri.starts_with("https://")
+            || uri.starts_with("file://")
+            || uri.starts_with("mailto:");
+        if !allowed {
+            return None;
+        }
+        if self.links.len() >= MAX_LINKS {
+            return None;
+        }
+        let idx = if let Some(last) = self.links.last() {
+            if last == uri {
+                (self.links.len() - 1) as u32
+            } else {
+                self.links.push(uri.to_string());
+                (self.links.len() - 1) as u32
+            }
+        } else {
+            self.links.push(uri.to_string());
+            0
+        };
+        Some(idx)
+    }
+
+    /// Abre un enlace OSC 8: registra la URI y la aplica al estilo actual.
+    /// Una URI rechazada se ignora (el enlace anterior sigue activo).
+    pub fn set_link(&mut self, uri: &str) {
+        if let Some(idx) = self.intern_link(uri) {
+            self.style.link = Some(idx);
+        }
+    }
+
+    /// Cierra el enlace OSC 8 activo (URI vacía).
+    pub fn clear_link(&mut self) {
+        self.style.link = None;
+    }
+
+    /// Rangos de caracteres (índices en el texto concatenado de las líneas
+    /// visibles, saltos de línea incluidos como 1 char) con sus URIs OSC 8.
+    /// Es la parte pura de lo que `output_job` usa para pintar y hit-testear.
+    pub fn osc8_ranges(&self) -> Vec<(std::ops::Range<usize>, String)> {
+        let all = self.trimmed_lines();
+        let lines = &all[display_skip(all.len())..];
+        let mut ranges = Vec::new();
+        let mut char_index = 0;
+        for (li, line) in lines.iter().enumerate() {
+            let mut start = 0;
+            while start < line.len() {
+                let st = line[start].style;
+                let mut end = start;
+                let mut len = 0;
+                while end < line.len() && line[end].style == st {
+                    end += 1;
+                    len += 1;
+                }
+                // Igual que output_job: recorta el trailing de la última run.
+                let mut text_len = len;
+                if end == line.len() && st.bg.is_none() && !st.inverse {
+                    let text: String = line[start..end].iter().map(|c| c.ch).collect();
+                    text_len = text.trim_end().chars().count();
+                }
+                if let Some(link_idx) = st.link {
+                    if let Some(uri) = self.links.get(link_idx as usize) {
+                        let range = char_index..char_index + text_len;
+                        if !range.is_empty() {
+                            ranges.push((range, uri.clone()));
+                        }
+                    }
+                }
+                char_index += text_len;
+                start = end;
+            }
+            if li + 1 < lines.len() {
+                char_index += 1; // '\n'
+            }
+        }
+        ranges
     }
 
     fn ensure_row(&mut self) {
@@ -351,14 +446,20 @@ impl OutputBuffer {
 
     fn sgr(&mut self, params: &[u16]) {
         if params.is_empty() {
+            let link = self.style.link;
             self.style = Style::default();
+            self.style.link = link;
             return;
         }
         let mut i = 0;
         while i < params.len() {
             let v = params[i];
             match v {
-                0 => self.style = Style::default(),
+                0 => {
+                    let link = self.style.link;
+                    self.style = Style::default();
+                    self.style.link = link;
+                }
                 1 => self.style.bold = true,
                 2 => self.style.dim = true,
                 3 => self.style.italic = true,
@@ -520,6 +621,103 @@ mod tests {
         assert_eq!(display_skip(DISPLAY_MAX_LINES), 0);
         assert_eq!(display_skip(DISPLAY_MAX_LINES + 7), 7);
         assert_eq!(display_skip(20_000), 20_000 - DISPLAY_MAX_LINES);
+    }
+
+    #[test]
+    fn osc8_ida_y_vuelta_con_serde() {
+        // Buffer con un enlace OSC 8: ida y vuelta por JSON debe conservar
+        // el texto, la URI y el índice del estilo.
+        let mut b = OutputBuffer::new();
+        b.set_link("https://example.com");
+        for ch in "enlace".chars() {
+            b.print(ch);
+        }
+        b.clear_link();
+        b.print(' ');
+        b.print('!');
+        let json = serde_json::to_string(&b).unwrap();
+        let back: OutputBuffer = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.links, vec!["https://example.com".to_string()]);
+        for c in &back.lines[0][..6] {
+            assert_eq!(c.style.link, Some(0));
+        }
+        assert_eq!(back.plain_text(), "enlace !");
+    }
+
+    #[test]
+    fn osc8_serde_sin_enlaces_omite_el_campo() {
+        let b = OutputBuffer::new();
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(!json.contains("links"), "json: {json}");
+        assert!(!json.contains("\"link\""), "un estilo por defecto no debe serializar link: {json}");
+    }
+
+    #[test]
+    fn osc8_ranges_de_un_buffer_con_enlace() {
+        // Línea 1: "ab" enlazado + "x" normal. Línea 2: "y" enlazado.
+        let mut b = OutputBuffer::new();
+        b.set_link("https://a.com");
+        b.print('a');
+        b.print('b');
+        b.clear_link();
+        b.print('x');
+        b.execute(b'\n');
+        b.set_link("https://b.com");
+        b.print('y');
+        let ranges = b.osc8_ranges();
+        assert_eq!(
+            ranges,
+            vec![(0..2, "https://a.com".to_string()), (4..5, "https://b.com".to_string())],
+            // cuenta: "abx" (3 chars) + '\n' (1) + "y"
+        );
+    }
+
+    #[test]
+    fn osc8_ranges_vacio_sin_enlaces() {
+        let mut b = OutputBuffer::new();
+        for ch in "solo texto".chars() {
+            b.print(ch);
+        }
+        assert!(b.osc8_ranges().is_empty());
+    }
+
+    #[test]
+    fn osc8_ranges_cuenta_el_recorte_del_galley() {
+        // La última run de una línea se recorta en el galley: los índices
+        // deben usar el texto recortado, no el crudo.
+        let mut b = OutputBuffer::new();
+        b.set_link("https://a.com");
+        for ch in "ab  ".chars() {
+            b.print(ch);
+        }
+        b.clear_link();
+        b.execute(b'\n');
+        b.set_link("https://b.com");
+        b.print('y');
+        // Galley: "ab\n y" → "ab" (2) + '\n' (1) + "y" (1).
+        let ranges = b.osc8_ranges();
+        assert_eq!(
+            ranges,
+            vec![(0..2, "https://a.com".to_string()), (3..4, "https://b.com".to_string())],
+        );
+    }
+
+    #[test]
+    fn sgr_cero_no_borra_el_enlace_pero_si_el_resto() {
+        let mut b = OutputBuffer::new();
+        b.set_link("https://a.com");
+        b.style.bold = true;
+        b.style.fg = Some(TColor::Idx(1));
+        // CSI 0m: resetea todo menos el enlace (los links no dependen del SGR).
+        b.csi(&[0], &[], 'm');
+        assert_eq!(b.style.link, Some(0));
+        assert!(!b.style.bold);
+        assert_eq!(b.style.fg, None);
+        // CSI m sin parámetros hace lo mismo.
+        b.style.bold = true;
+        b.csi(&[], &[], 'm');
+        assert_eq!(b.style.link, Some(0));
+        assert!(!b.style.bold);
     }
 }
 

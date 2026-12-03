@@ -2,6 +2,7 @@
 //! so that tabs and history come back after the app is closed.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -27,6 +28,8 @@ pub struct GalleyCache {
     /// (versión del buffer, ancho, tamaño de fuente, tema, adaptar colores, contraste mínimo, interlineado).
     pub key: (u64, u32, u32, u64, bool, u32, u32),
     pub galley: Arc<egui::Galley>,
+    /// Rangos de caracteres (índices en el texto del galley) con sus URIs (OSC 8).
+    pub osc8_links: Vec<(Range<usize>, String)>,
 }
 
 pub struct Block {
