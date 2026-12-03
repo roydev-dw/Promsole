@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.18
+
+- Los programas de pantalla completa (lazygit, htop, clientes de bases de datos…) se ven bien: las líneas de los recuadros son continuas, finas y alineadas, y los íconos ya no desplazan el resto de la fila.
+- Arreglado: ⌘+clic sobre un enlace en la salida de un comando lo subrayaba pero no lo abría.
+
 ## 0.1.17
 
 - Las notificaciones ya no avisan de comandos rutinarios (cd, ls, ll, dir, pwd, clear, cat…). Sí avisan de todo lo demás, como docker build o tus scripts, aunque empiecen con cd (por ejemplo cd app && make). Edita la lista en Configuración → Notificaciones → «No notificar estos comandos».
