@@ -101,7 +101,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     });
 
     let drag_key = Id::new(("strip_drag", workspace_id));
-    let drag_from: Option<u64> = ctx.data_mut(|d| d.get_temp(drag_key));
+    let drag_from: Option<u64> = ctx.data_mut(|d| d.get_temp::<u64>(drag_key));
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let mut strip_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -136,10 +136,10 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
                 if resp.drag_started() {
-                    ctx.data_mut(|d| d.insert_temp(drag_key, Some(id)));
+                    ctx.data_mut(|d| d.insert_temp::<u64>(drag_key, id));
                 }
                 if resp.drag_stopped() {
-                    ctx.data_mut(|d| d.insert_temp(drag_key, Option::<u64>::None));
+                    ctx.data_mut(|d| d.remove::<u64>(drag_key));
                     pending_move = Some((id, strip_drop_index(&rects, pointer)));
                 }
                 let hovered = ui.rect_contains_pointer(tr);
