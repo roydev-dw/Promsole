@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.17
+
+- Las notificaciones ya no avisan de comandos rutinarios (cd, ls, ll, dir, pwd, clear, cat…). Sí avisan de todo lo demás, como docker build o tus scripts, aunque empiecen con cd (por ejemplo cd app && make). Edita la lista en Configuración → Notificaciones → «No notificar estos comandos».
+- Si actualizas con `brew upgrade` desde la terminal, Promsole lo detecta en menos de un minuto y te ofrece «Reiniciar ahora».
+
 ## 0.1.16
 
 - Arrastra las pestañas de un workspace para reordenarlas. Una línea marca dónde va a quedar y la pestaña activa no cambia.
