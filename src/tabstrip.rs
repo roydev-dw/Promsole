@@ -6,7 +6,7 @@
 
 use crate::widgets::TipExt;
 use egui::scroll_area::ScrollSource;
-use egui::{Align2, Color32, Id, Rect, Sense, Stroke, vec2};
+use egui::{Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, vec2};
 
 use crate::app::App;
 use crate::icons;
@@ -51,6 +51,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     let mut close: Option<u64> = None;
     let mut ungroup: Option<u64> = None;
     let mut plus = false;
+    let mut pending_move: Option<(u64, usize)> = None;
 
     // Títulos: exactamente los mismos que muestra la tarjeta de la barra lateral.
     let font = app.ui_font(-1.0);
@@ -99,6 +100,9 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
         changed
     });
 
+    let drag_key = Id::new(("strip_drag", workspace_id));
+    let drag_from: Option<u64> = ctx.data_mut(|d| d.get_temp(drag_key));
+    let pointer = ui.input(|i| i.pointer.hover_pos());
     let mut strip_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(viewport)
@@ -123,9 +127,21 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                 x += w;
             }
             let p = ui.painter().clone();
+            let strip_dragging = drag_from.filter(|id| ids.contains(id)).is_some();
             let mut active_rect = None;
             for (i, (&id, &tr)) in ids.iter().zip(rects.iter()).enumerate() {
-                let resp = ui.interact(tr, Id::new(("strip_tab", id)), Sense::click());
+                let resp = ui.interact(tr, Id::new(("strip_tab", id)), Sense::click_and_drag());
+                let dragging = drag_from == Some(id) || resp.dragged();
+                if dragging {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+                if resp.drag_started() {
+                    ctx.data_mut(|d| d.insert_temp(drag_key, Some(id)));
+                }
+                if resp.drag_stopped() {
+                    ctx.data_mut(|d| d.insert_temp(drag_key, Option::<u64>::None));
+                    pending_move = Some((id, strip_drop_index(&rects, pointer)));
+                }
                 let hovered = ui.rect_contains_pointer(tr);
                 let active = Some(id) == active_id;
                 if active {
@@ -187,11 +203,30 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                         ui.close();
                     }
                 });
-                if cresp.clicked() || resp.middle_clicked() {
+                // Arrastrar no activa la pestaña ni pulsa la ×: sólo un clic sin
+                // desplazamiento abre/activa o cierra.
+                let close_clicked = !strip_dragging && !dragging && (cresp.clicked() || resp.middle_clicked());
+                if close_clicked {
                     close = Some(id);
-                } else if resp.clicked() {
+                } else if resp.clicked() && !strip_dragging && !dragging {
                     clicked = Some(id);
                 }
+                if dragging {
+                    // Veladura tenue sobre la pestaña arrastrada; el contenido
+                    // queda en su sitio pero se lee el gesto de reordenar.
+                    p.rect_filled(tr, top_round, strip_bg.gamma_multiply(0.25));
+                }
+            }
+            if strip_dragging && let Some(_dragged_id) = drag_from {
+                let to = strip_drop_index(&rects, pointer);
+                let top = rects.first().map(|r| r.top()).unwrap_or(strip.top() + TOP_GAP);
+                let bottom = rects.first().map(|r| r.bottom()).unwrap_or(strip.bottom());
+                let edge = match rects.get(to) {
+                    Some(r) => r.left(),
+                    None => rects.last().map(|r| r.right()).unwrap_or(content.right()),
+                };
+                let marker = Rect::from_min_max(egui::pos2(edge - 1.0, top), egui::pos2(edge + 1.0, bottom));
+                p.rect_filled(marker, 0.0, th.accent);
             }
             if active_changed && let Some(rect) = active_rect {
                 ui.scroll_to_rect(rect, None);
@@ -258,6 +293,13 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     if let Some(id) = ungroup {
         app.remove_from_workspace(id);
     }
+    if let Some((id, insert_at)) = pending_move {
+        let moved = workspaces::move_in_workspace(&app.workspaces, wi, id, insert_at);
+        if moved != app.workspaces {
+            app.workspaces = moved;
+            app.mark_dirty();
+        }
+    }
     if let Some(id) = close {
         if let Some(i) = app.tab_index(id) {
             app.close_tab(i, &ctx);
@@ -266,6 +308,18 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     if plus {
         app.new_tab_in(&ctx, None, Some(wi));
     }
+}
+
+/// Índice de inserción (0..=n) comparando la x del puntero con el centro de
+/// cada pestaña. Sin puntero inserta al final.
+fn strip_drop_index(rects: &[Rect], pointer: Option<egui::Pos2>) -> usize {
+    let Some(p) = pointer else { return rects.len() };
+    for (i, r) in rects.iter().enumerate() {
+        if p.x < r.center().x {
+            return i;
+        }
+    }
+    rects.len()
 }
 
 fn paint_edge_fade(painter: &egui::Painter, band: Rect, color: Color32, side: FadeSide) {
@@ -306,6 +360,25 @@ fn fit_widths(natural: &[f32], budget: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_drop_index_usa_los_centros_de_las_pestanas() {
+        let rects = [
+            Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(20.0, 30.0)),
+            Rect::from_min_size(egui::pos2(20.0, 0.0), vec2(20.0, 30.0)),
+            Rect::from_min_size(egui::pos2(40.0, 0.0), vec2(20.0, 30.0)),
+        ];
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(0.0, 10.0))), 0);
+        // El borde izquierdo de una pestaña sigue cayendo antes que ella.
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(20.0, 10.0))), 1);
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(25.0, 10.0))), 1);
+        // Pasado el centro de la última, insertar al final.
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(49.0, 10.0))), 2);
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(50.0, 10.0))), 3);
+        assert_eq!(strip_drop_index(&rects, Some(egui::pos2(100.0, 10.0))), 3);
+        assert_eq!(strip_drop_index(&rects, None), 3);
+        assert_eq!(strip_drop_index(&[], Some(egui::pos2(1.0, 1.0))), 0);
+    }
 
     fn total(widths: &[f32]) -> f32 {
         widths.iter().sum()

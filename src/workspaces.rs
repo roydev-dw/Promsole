@@ -191,25 +191,24 @@ pub fn move_to_workspace(
     out
 }
 
-/// Reordena dos pestañas dentro del mismo workspace.
-pub fn reorder_in_workspace(
-    workspaces: &[Workspace],
-    wi: usize,
-    dragged_id: u64,
-    target_id: u64,
-) -> Vec<Workspace> {
+/// Mueve una pestaña dentro de su workspace. `insert_at` es un índice de
+/// inserción en el orden ORIGINAL (0..=len) y sigue la convención del
+/// sidebar: insertar en `from` o en `from + 1` no cambia nada. `active` sigue
+/// apuntando a la misma pestaña.
+pub fn move_in_workspace(workspaces: &[Workspace], wi: usize, tab_id: u64, insert_at: usize) -> Vec<Workspace> {
     let mut out = workspaces.to_vec();
     let Some(w) = out.get_mut(wi) else { return out };
-    let Some(from) = w.tabs.iter().position(|&id| id == dragged_id) else { return out };
-    let Some(to) = w.tabs.iter().position(|&id| id == target_id) else { return out };
-    if from == to {
+    let Some(from) = w.tabs.iter().position(|&id| id == tab_id) else { return out };
+    // Después de quitar una pestaña el máximo índice de inserción baja en uno.
+    let to = insert_at.min(w.tabs.len().saturating_sub(1));
+    if from == to || from + 1 == to {
         return out;
     }
-    let id = w.tabs.remove(from);
-    let insert = w.tabs.iter().position(|&x| x == target_id).unwrap_or(0);
-    w.tabs.insert(insert, id);
-    if w.active >= w.tabs.len() {
-        w.active = w.tabs.len() - 1;
+    let active_id = w.tabs.get(w.active).copied();
+    let tab = w.tabs.remove(from);
+    w.tabs.insert(to, tab);
+    if let Some(active_id) = active_id {
+        w.active = w.tabs.iter().position(|&id| id == active_id).unwrap_or(w.active.min(w.tabs.len().saturating_sub(1)));
     }
     out
 }
@@ -415,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn recorrer_dentro_del_workspace_y_reordenar() {
+    fn recorrer_dentro_del_workspace() {
         let w = vec![ws(1, &[1, 2, 3])];
         let (next, id) = cycle(&w, 3, 1).unwrap();
         assert_eq!(id, 1);
@@ -424,8 +423,55 @@ mod tests {
         assert_eq!(id, 3);
         assert_eq!(prev[0].active, 2);
         assert!(cycle(&w, 9, 1).is_none()); // pestaña suelta
-        let out = reorder_in_workspace(&w, 0, 3, 1);
+    }
+
+    #[test]
+    fn mover_en_workspace_mueve_en_ambas_direcciones() {
+        let w = vec![ws(1, &[1, 2, 3])];
+        let out = move_in_workspace(&w, 0, 1, 3);
+        assert_eq!(out[0].tabs, vec![2, 3, 1]);
+        let out = move_in_workspace(&w, 0, 3, 0);
         assert_eq!(out[0].tabs, vec![3, 1, 2]);
+    }
+
+    #[test]
+    fn mover_en_workspace_a_la_misma_posicion_o_a_la_siguiente_no_hace_nada() {
+        let w = vec![ws(1, &[1, 2, 3])];
+        assert_eq!(move_in_workspace(&w, 0, 2, 1), w);
+        assert_eq!(move_in_workspace(&w, 0, 2, 2), w);
+    }
+
+    #[test]
+    fn mover_en_workspace_mantiene_la_pestana_activa() {
+        let mut w = vec![ws(1, &[10, 11, 12, 13])];
+        w[0].active = 0;
+        let out = move_in_workspace(&w, 0, 10, 3);
+        assert_eq!(out[0].tabs, vec![11, 12, 13, 10]);
+        assert_eq!(out[0].active, 3); // la activa se movió
+
+        // Otra pestaña cruza a la activa: el índice sigue apuntando al mismo id.
+        let out = move_in_workspace(&out, 0, 12, 3);
+        assert_eq!(out[0].tabs, vec![11, 13, 10, 12]);
+        assert_eq!(out[0].active, 2); // sigue siendo la 10
+
+        // La activa también puede volver al principio.
+        let out = move_in_workspace(&out, 0, 10, 0);
+        assert_eq!(out[0].tabs, vec![10, 11, 13, 12]);
+        assert_eq!(out[0].active, 0);
+    }
+
+    #[test]
+    fn mover_en_workspace_con_destino_fuera_de_rango_inserta_al_final() {
+        let w = vec![ws(1, &[1, 2, 3])];
+        let out = move_in_workspace(&w, 0, 1, 99);
+        assert_eq!(out[0].tabs, vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn mover_en_workspace_con_indices_invalidos_no_cambia_nada() {
+        let w = vec![ws(1, &[1, 2, 3])];
+        assert_eq!(move_in_workspace(&w, 7, 1, 0), w);
+        assert_eq!(move_in_workspace(&w, 0, 9, 0), w);
     }
 
     #[test]
