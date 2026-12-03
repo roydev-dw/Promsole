@@ -581,10 +581,23 @@ fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rec
         th,
         "Carpeta de datos",
         &dir,
-        Some("Abrir en Finder"),
+        Some(if cfg!(target_os = "windows") { "Abrir en el Explorador" } else { "Abrir en Finder" }),
         true,
     ) {
-        let _ = Command::new("open").arg(&dir).spawn();
+        #[cfg(target_os = "windows")]
+        let mut open = {
+            let mut c = Command::new("explorer");
+            c.arg(&dir);
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut open = {
+            let mut c = Command::new("open");
+            c.arg(&dir);
+            c
+        };
+        crate::updates::hide_console(&mut open);
+        let _ = open.spawn();
     }
     let sh = shell::user_shell();
     account_row(ui, app, th, "Shell", &sh, None, true);
