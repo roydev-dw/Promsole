@@ -386,6 +386,11 @@ impl Shell {
                     any = true;
                     self.screen.process(&bytes);
                     self.parser.advance(&mut Performer { s: &mut self.stream }, &bytes);
+                    if std::mem::take(&mut self.stream.cursor_query) {
+                        // shortcut: posición al final del trozo, no en el punto exacto del 6n; basta para ConPTY y prompts.
+                        let (r, c) = self.screen.screen().cursor_position();
+                        self.stream.replies.extend_from_slice(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+                    }
                     bytes_done += bytes.len();
                 }
                 Err(TryRecvError::Empty) => break,

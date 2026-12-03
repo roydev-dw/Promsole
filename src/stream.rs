@@ -105,6 +105,9 @@ pub struct Stream {
     pub replies: Vec<u8>,
     /// Texto recibido por OSC 52, pendiente de copiar al portapapeles.
     pending_clipboard: Option<String>,
+    /// Llegó CSI 6n: el shell espera la posición del cursor (ConPTY la pide al
+    /// arrancar y bloquea el shell hasta recibirla). La responde `Shell::poll`.
+    pub cursor_query: bool,
 }
 
 impl Default for Stream {
@@ -120,6 +123,7 @@ impl Default for Stream {
             rows: 0,
             palette: theme::by_name("Dark").palette(),
             replies: Vec::new(),
+            cursor_query: false,
             pending_clipboard: None,
         }
     }
@@ -282,6 +286,10 @@ impl vte::Perform for Performer<'_> {
             }
             return;
         }
+        if action == 'n' && intermediates.is_empty() && flat == [6] {
+            self.s.cursor_query = true;
+            return;
+        }
         if let Some(o) = self.out() {
             o.csi(&flat, intermediates, action);
         }
@@ -392,6 +400,12 @@ mod tests {
         expected.extend(osc_color_reply(4, pal.ansi[1], true));
         assert_eq!(st.replies, expected);
         assert_eq!(String::from_utf8_lossy(&st.replies), "\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\\x1b]12;rgb:aeae/cccc/fcfc\x07\x1b]4;rgb:f3f3/8b8b/a8a8\x07");
+    }
+
+    #[test]
+    fn csi_6n_pide_la_posicion_del_cursor() {
+        assert!(run(b"\x1b[6n").cursor_query);
+        assert!(!run(b"\x1b[5n").cursor_query);
     }
 
     #[test]
