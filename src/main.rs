@@ -4,6 +4,7 @@
 //! keeps its tabs and command history when it's closed.
 
 mod app;
+mod boxdraw;
 mod approval_ui;
 mod code_regions;
 mod closed_tabs;

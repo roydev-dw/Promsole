@@ -352,14 +352,15 @@ fn pty_size(area: Rect, cell: Vec2, reserved_v: f32, pad_x: f32) -> (u16, u16) {
     (rows, cols)
 }
 
-fn text_format(
+/// Colores efectivos de una celda (primer plano, fondo): bold→brillante,
+/// inverse, dim y adaptación de contraste. Fuente única para el texto, los
+/// fondos y los caracteres de recuadro.
+fn cell_colors(
     th: &Theme,
-    font: &FontId,
     s: &Style,
     adapt: bool,
     min_contrast: f32,
-    line_h: f32,
-) -> TextFormat {
+) -> (Color32, Option<Color32>) {
     let mut fg = th.color_adapted(s.fg, true, adapt).unwrap_or(th.foreground);
     let mut bg = th.color_adapted(s.bg, false, adapt);
     if s.bold {
@@ -386,6 +387,18 @@ fn text_format(
         };
         fg = ensure_contrast(fg, effective_bg, ratio, th.foreground, th.background);
     }
+    (fg, bg)
+}
+
+fn text_format(
+    th: &Theme,
+    font: &FontId,
+    s: &Style,
+    adapt: bool,
+    min_contrast: f32,
+    line_h: f32,
+) -> TextFormat {
+    let (fg, bg) = cell_colors(th, s, adapt, min_contrast);
     TextFormat {
         font_id: font.clone(),
         color: fg,
@@ -535,15 +548,25 @@ fn link_in_galley(
     pos: egui::Vec2,
     cwd: &std::path::Path,
 ) -> Option<(Range<usize>, crate::links::LinkTarget)> {
-    use crate::links::{LinkTarget, find_links, resolve_file};
     let mut idx = galley.cursor_from_pos(pos).index.0;
     // El cursor cae entre caracteres: con el puntero en la mitad izquierda de
     // un carácter ya apunta a él; en la derecha, al siguiente.
     if idx > 0 && pos.x < galley.pos_from_cursor(CCursor::new(idx)).min.x {
         idx -= 1;
     }
+    link_at_index(galley.text(), idx, cwd)
+}
+
+/// Enlace que cubre el carácter `idx` de `text` (líneas separadas por `\n`;
+/// índices en caracteres). Los archivos sólo cuentan si existen respecto de `cwd`.
+fn link_at_index(
+    text: &str,
+    idx: usize,
+    cwd: &std::path::Path,
+) -> Option<(Range<usize>, crate::links::LinkTarget)> {
+    use crate::links::{LinkTarget, find_links, resolve_file};
     let mut off = 0;
-    for line in galley.text().split('\n') {
+    for line in text.split('\n') {
         let n = line.chars().count();
         if idx >= off && idx < off + n {
             return find_links(line).into_iter().find_map(|(r, t)| {
@@ -1308,7 +1331,7 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
     // Texto y segmentos de cada fila: se construyen con los mismos caracteres
     // que después se envían al galley, sin volver a recorrer la pantalla.
     let mut grid_lines: Vec<String> = Vec::with_capacity(srows as usize);
-    let mut row_segs: Vec<Vec<(String, Style)>> = Vec::with_capacity(srows as usize);
+    let mut row_segs: Vec<Vec<GridSeg>> = Vec::with_capacity(srows as usize);
     let mut rows_have_bg: Vec<bool> = Vec::with_capacity(srows as usize);
     let mut hash = 0xcbf29ce484222325u64;
     // La firma incluye las posiciones, no sólo el texto: un cambio de scroll
@@ -1320,13 +1343,14 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
     for r in 0..srows {
         let mut c = 0;
         let mut row_text = String::with_capacity(scols as usize);
-        let mut segs: Vec<(String, Style)> = Vec::new();
+        let mut segs: Vec<GridSeg> = Vec::new();
         let mut has_bg = false;
         while c < scols {
             let Some(cell) = screen.cell(r, c) else { break };
             let style = vt_style(cell);
             has_bg |= cell_has_program_bg(cell, &th);
-            let mut text = String::new();
+            let col0 = c;
+            let mut cells: Vec<(String, bool)> = Vec::new();
             while c < scols {
                 let Some(cell) = screen.cell(r, c) else { break };
                 if vt_style(cell) != style {
@@ -1335,15 +1359,20 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
                 if !cell.is_wide_continuation() {
                     let s = cell.contents();
                     if s.is_empty() {
-                        text.push(' ')
+                        row_text.push(' ');
                     } else {
-                        text.push_str(s)
+                        row_text.push_str(s);
                     }
+                    cells.push((s.to_string(), cell.is_wide()));
                 }
                 c += 1;
             }
-            row_text.push_str(&text);
-            segs.push((text, style));
+            segs.push(GridSeg {
+                col0,
+                col1: c,
+                style,
+                runs: crate::boxdraw::split_runs(col0, &cells),
+            });
         }
         hash = (hash ^ (r as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0x100000001b3);
         for &b in row_text.as_bytes() {
@@ -1373,29 +1402,20 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
             prs
         }
     };
-    // Las celdas pintan su fondo original: aquí sólo se arma el texto.
-    let mut job = LayoutJob::default();
-    for (r, segs) in row_segs.iter().enumerate() {
-        for (text, style) in segs {
-            let fmt = text_format(&th, &font, style, adapt, min_contrast, line_h);
-            job.append(text, 0.0, fmt);
-        }
-        if r + 1 < srows as usize {
-            let fmt = text_format(&th, &font, &Style::default(), adapt, min_contrast, line_h);
-            job.append("\n", 0.0, fmt);
-        }
-    }
-    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, th.background);
+    // Las filas miden exactamente `cs.y` (el texto lleva altura de fila
+    // explícita), así que la geometría de fila sale de la celda.
+    let row_rect = |li: usize| {
+        (li < srows as usize).then(|| {
+            Rect::from_min_size(
+                pos2(inner.left(), inner.top() + li as f32 * cs.y),
+                vec2(scols as f32 * cs.x, cs.y),
+            )
+        })
+    };
     if separate_prompts && !prompts.is_empty() {
         let text_right = inner.left() + scols as f32 * cs.x;
-        let row_rect = |li: usize| {
-            galley
-                .rows
-                .get(li)
-                .map(|r| r.rect().translate(inner.min.to_vec2()))
-        };
         paint_prompt_separators(
             &painter,
             &th,
@@ -1407,37 +1427,187 @@ fn draw_grid(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect, focused: 
             text_right,
         );
     }
-    painter.galley(inner.min, galley.clone(), th.foreground);
+    paint_grid_text(
+        ui,
+        &painter,
+        &th,
+        &font,
+        (adapt, min_contrast),
+        inner.min,
+        cs,
+        &row_segs,
+    );
     // ⌘+clic sobre un enlace de la pantalla en vivo (también pantalla
     // alternativa): subrayado, mano y apertura; forward_mouse ignora esos clics.
+    // Se resuelve por fila/columna de la celda, coherente con lo que se pinta.
     if ui.input(|i| i.modifiers.command) && app.overlay == Overlay::None {
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| inner.contains(*p));
-        if let Some((range, target)) =
-            hover.and_then(|p| link_in_galley(&galley, p - inner.min, &link_cwd))
-        {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            paint_link_underline(&painter, &galley, inner.min, range, th.foreground);
-            if ui.input(|i| i.pointer.primary_clicked()) {
-                crate::links::open_link(&target, &link_cwd, &editor_cmd);
+        if let Some(p) = hover {
+            let r = (((p.y - inner.top()) / cs.y) as u16).min(srows.saturating_sub(1));
+            let col = (((p.x - inner.left()) / cs.x) as u16).min(scols.saturating_sub(1));
+            // Celdas de la fila: (índice del primer carácter, columna, ancho).
+            let mut cells: Vec<(usize, u16, u16)> = Vec::new();
+            let mut nchars = 0usize;
+            for c in 0..scols {
+                let Some(cell) = screen.cell(r, c) else { break };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let w = if cell.is_wide() { 2 } else { 1 };
+                cells.push((nchars, c, w));
+                nchars += cell.contents().chars().count().max(1);
+            }
+            let hit = cells.iter().rev().find(|(_, c, _)| *c <= col).map(|c| c.0);
+            let line = grid_lines.get(r as usize).map(String::as_str).unwrap_or("");
+            if let Some((range, target)) =
+                hit.and_then(|idx| link_at_index(line, idx, &link_cwd))
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let col_of = |ch: usize| cells.iter().rev().find(|c| c.0 <= ch).copied();
+                if let (Some(a), Some(b)) = (col_of(range.start), col_of(range.end.saturating_sub(1)))
+                {
+                    let y = inner.top() + (r as f32 + 1.0) * cs.y - 1.0;
+                    painter.hline(
+                        inner.left() + a.1 as f32 * cs.x..=inner.left() + (b.1 + b.2) as f32 * cs.x,
+                        y,
+                        Stroke::new(1.0, th.foreground),
+                    );
+                }
+                if ui.input(|i| i.pointer.primary_clicked()) {
+                    crate::links::open_link(&target, &link_cwd, &editor_cmd);
+                }
             }
         }
     }
     if !screen.hide_cursor() && focused {
         let (cr, cc) = screen.cursor_position();
-        // Usa la misma fila del galley que pinta el texto (origen LEFT_TOP),
-        // no una altura de celda supuesta: así el bloque no queda medio renglón
-        // por debajo cuando las métricas de la fuente no coinciden.
-        let row = galley
-            .rows
-            .get(cr as usize)
-            .map(|r| r.rect())
-            .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, cr as f32 * cs.y), vec2(cs.x, cs.y)));
-        let p = inner.min + vec2(cc as f32 * cs.x, row.min.y);
+        let p = pos2(inner.left() + cc as f32 * cs.x, inner.top() + cr as f32 * cs.y);
         painter.rect_filled(
-            Rect::from_min_size(p, vec2(cs.x, row.height())),
+            Rect::from_min_size(p, cs),
             0.0,
             mix(th.background, th.accent, 0.7),
         );
+    }
+}
+
+/// Un tramo de celdas contiguas con el mismo estilo (columnas [col0, col1)).
+struct GridSeg {
+    col0: u16,
+    col1: u16,
+    style: Style,
+    runs: Vec<crate::boxdraw::Run>,
+}
+
+/// Pinta la grilla celda a celda: fondos, texto en tramos ASCII anclados a su
+/// columna exacta (`col * cs.x`), emojis/íconos centrados en sus columnas,
+/// caracteres de recuadro como geometría a celda completa y subrayados. Así un
+/// glifo de fuente de respaldo con otro ancho no corre lo que viene después.
+#[allow(clippy::too_many_arguments)]
+fn paint_grid_text(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    (adapt, min_contrast): (bool, f32),
+    origin: egui::Pos2,
+    cs: Vec2,
+    rows: &[Vec<GridSeg>],
+) {
+    use crate::boxdraw::{RunKind, paint_box};
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    // 1) Fondos, para que ningún glifo desbordado quede tapado por el de al lado.
+    for (r, segs) in rows.iter().enumerate() {
+        let top = origin.y + r as f32 * cs.y;
+        for seg in segs {
+            let (_, bg) = cell_colors(th, &seg.style, adapt, min_contrast);
+            if let Some(bg) = bg {
+                let x0 = origin.x + seg.col0 as f32 * cs.x;
+                let x1 = origin.x + seg.col1 as f32 * cs.x;
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(snap(x0), snap(top)), pos2(snap(x1), snap(top + cs.y))),
+                    0.0,
+                    bg,
+                );
+            }
+        }
+    }
+    // 2) Galleys de texto (un solo bloqueo de fuentes; egui cachea el layout).
+    let mut texts: Vec<(egui::Pos2, Arc<egui::Galley>)> = Vec::new();
+    ui.ctx().fonts_mut(|f| {
+        for (r, segs) in rows.iter().enumerate() {
+            let top = origin.y + r as f32 * cs.y;
+            for seg in segs {
+                let mut fmt = text_format(th, font, &seg.style, adapt, min_contrast, cs.y);
+                fmt.background = Color32::TRANSPARENT;
+                fmt.underline = Stroke::NONE;
+                for run in &seg.runs {
+                    let x = origin.x + run.col as f32 * cs.x;
+                    match run.kind {
+                        RunKind::Box(_) => {}
+                        RunKind::Text => {
+                            if run.text.bytes().all(|b| b == b' ') {
+                                continue;
+                            }
+                            let g = f.layout_job(LayoutJob::single_section(
+                                run.text.clone(),
+                                fmt.clone(),
+                            ));
+                            texts.push((pos2(x, top), g));
+                        }
+                        RunKind::Glyph => {
+                            let target = run.cols as f32 * cs.x;
+                            let mut g = f.layout_job(LayoutJob::single_section(
+                                run.text.clone(),
+                                fmt.clone(),
+                            ));
+                            if g.size().x > target + 0.5 {
+                                // Se pasa de sus columnas: se reduce para que quepa.
+                                let mut small = fmt.clone();
+                                small.font_id.size *= target / g.size().x;
+                                g = f.layout_job(LayoutJob::single_section(
+                                    run.text.clone(),
+                                    small,
+                                ));
+                            }
+                            let dx = ((target - g.size().x) * 0.5).max(0.0);
+                            texts.push((pos2(x + dx, top), g));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    for (pos, g) in texts {
+        painter.galley(pos, g, th.foreground);
+    }
+    // 3) Recuadros y subrayados.
+    for (r, segs) in rows.iter().enumerate() {
+        let top = origin.y + r as f32 * cs.y;
+        for seg in segs {
+            let (fg, _) = cell_colors(th, &seg.style, adapt, min_contrast);
+            for run in &seg.runs {
+                if let RunKind::Box(glyph) = run.kind {
+                    let x = origin.x + run.col as f32 * cs.x;
+                    paint_box(
+                        painter,
+                        Rect::from_min_size(pos2(x, top), vec2(cs.x, cs.y)),
+                        glyph,
+                        fg,
+                        ppp,
+                    );
+                }
+            }
+            if seg.style.underline {
+                let y = (top + cs.y * 0.5 + font.size * 0.45).min(top + cs.y - 1.0);
+                let y = (y * ppp).floor() / ppp + 0.5 / ppp;
+                painter.hline(
+                    origin.x + seg.col0 as f32 * cs.x..=origin.x + seg.col1 as f32 * cs.x,
+                    y,
+                    Stroke::new(1.0, fg),
+                );
+            }
+        }
     }
 }
 
