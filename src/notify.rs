@@ -22,11 +22,88 @@ const NOTIFICATION_SCRIPT: [&str; 3] = [
     "end run",
 ];
 
-pub fn should_notify(enabled: bool, min_secs: f32, completion: &CommandCompletion) -> bool {
+pub fn should_notify(
+    enabled: bool,
+    min_secs: f32,
+    ignore: &[String],
+    completion: &CommandCompletion,
+) -> bool {
     enabled
         && !completion.used_alt_screen
         && !completion.command.trim().is_empty()
         && completion.elapsed_secs >= f64::from(min_secs)
+        && !command_is_ignored(&completion.command, ignore)
+}
+
+/// Un comando es trivial sólo si lo es cada una de sus partes: con `&&`,
+/// `||`, `;` o `|` queremos avisar si algún segmento hace trabajo real.
+fn command_is_ignored(command: &str, ignore: &[String]) -> bool {
+    let first_line = command.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    first_line
+        .replace("&&", ";")
+        .split(|c| matches!(c, '|' | ';'))
+        .filter(|segment| !segment.trim().is_empty())
+        .all(|segment| {
+            command_name(segment).is_some_and(|name| {
+                ignore
+                    .iter()
+                    .any(|ignored| ignored.trim().eq_ignore_ascii_case(name.as_str()))
+            })
+        })
+}
+
+/// Convierte el texto del ajuste (separado por comas) en lista: sin espacios,
+/// sin vacíos y sin duplicados (sin distinguir mayúsculas).
+pub fn parse_ignore_list(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in text.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(item)) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+/// Nombre real del programa: ignora asignaciones de entorno (`FOO=bar`) y
+/// envolturas (`sudo`, `env`, …), quita `\` y la ruta, descarta las
+/// extensiones de Windows y deja todo en minúsculas.
+pub fn command_name(command: &str) -> Option<String> {
+    let line = command.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    for token in line.split_whitespace() {
+        if is_env_assignment(token) {
+            continue;
+        }
+        let name = executable_name(token)?;
+        if WRAPPERS.contains(&name.as_str()) {
+            continue;
+        }
+        return Some(name);
+    }
+    None
+}
+
+const WRAPPERS: &[&str] = &["sudo", "time", "command", "builtin", "nocorrect", "noglob", "env"];
+
+fn is_env_assignment(token: &str) -> bool {
+    token.split_once('=').is_some_and(|(name, _)| {
+        let mut chars = name.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn executable_name(token: &str) -> Option<String> {
+    let unescaped = token.strip_prefix('\\').unwrap_or(token);
+    let base = unescaped.rsplit(['/', '\\']).next()?.to_lowercase();
+    let trimmed = [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .fold(base.as_str(), |base, ext| base.strip_suffix(ext).unwrap_or(base));
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 pub fn notification_content(completion: &CommandCompletion, place: Option<&str>) -> NotificationContent {
@@ -254,32 +331,102 @@ mod tests {
         CommandCompletion { command: command.to_string(), exit_code, elapsed_secs, used_alt_screen: false }
     }
 
+    fn ignore_list() -> Vec<String> {
+        ["cd", "ls", "ll", "dir", "echo", "Set-Location"].into_iter().map(String::from).collect()
+    }
+
+    fn notify(command: &str) -> bool {
+        should_notify(true, 0.0, &ignore_list(), &completion(command, 0, 0.1))
+    }
+
     #[test]
-    fn notifies_every_command_with_zero_threshold() {
-        assert!(should_notify(true, 0.0, &completion("ls", 0, 0.01)));
+    fn skips_trivial_commands_regardless_of_case_or_path() {
+        for command in ["cd ~", "ls -la", "ll", "dir", "Set-Location ..", "LS", "sudo ls", "/bin/ls -la"] {
+            assert!(!notify(command), "no debería avisar de {command}");
+        }
+    }
+
+    #[test]
+    fn skips_windows_paths_and_powershell_named_commands() {
+        assert!(!notify(r"C:\tools\LS.EXE"));
+        assert!(!notify(r"C:\tools\Set-Location.ps1"));
+    }
+
+    #[test]
+    fn notifies_real_commands() {
+        for command in ["docker build .", "cargo test --release", "./deploy.sh"] {
+            assert!(notify(command), "debería avisar de {command}");
+        }
+    }
+
+    #[test]
+    fn notifies_when_a_compound_command_does_real_work() {
+        assert!(notify("cd app && npm run build"));
+        assert!(notify("cd .. || docker compose up"));
+        assert!(notify("cd .. && docker run app"));
+    }
+
+    #[test]
+    fn skips_when_every_part_of_a_compound_command_is_trivial() {
+        assert!(!notify("cd .. && ls"));
+        assert!(!notify("cd .. ; ls -la"));
+        assert!(!notify("cd .. || ll"));
+        assert!(!notify("cd .. | ls"));
+    }
+
+    #[test]
+    fn notifies_for_a_real_program_in_a_pipeline() {
+        assert!(notify("echo hi | grep h"));
+    }
+
+    #[test]
+    fn redirections_do_not_split_commands() {
+        assert!(!notify("ls 2>&1"));
+    }
+
+    #[test]
+    fn parse_ignore_list_trims_and_dedups() {
+        assert_eq!(parse_ignore_list(" cd, ls ,,CD, dir "), ["cd", "ls", "dir"]);
+    }
+
+    #[test]
+    fn empty_ignore_list_still_notifies_trivial_commands() {
+        assert!(should_notify(true, 0.0, &[], &completion("cd", 0, 0.1)));
+    }
+
+    #[test]
+    fn command_name_skips_assignments_and_wrappers_and_normalizes_platform_paths() {
+        assert_eq!(command_name("\n  FOO=bar sudo \\/usr/bin/ls -la"), Some("ls".to_string()));
+        assert_eq!(
+            command_name("env FOO=bar time command /usr/bin/ls.EXE"),
+            Some("ls".to_string())
+        );
+        assert_eq!(command_name(r"C:\tools\dir.exe"), Some("dir".to_string()));
+        assert_eq!(command_name("Get-ChildItem -Force"), Some("get-childitem".to_string()));
+        assert_eq!(command_name("   "), None);
     }
 
     #[test]
     fn skips_commands_shorter_than_threshold() {
-        assert!(!should_notify(true, 10.0, &completion("ls", 0, 9.9)));
-        assert!(should_notify(true, 10.0, &completion("cargo build", 0, 10.0)));
+        assert!(!should_notify(true, 10.0, &[], &completion("ls", 0, 9.9)));
+        assert!(should_notify(true, 10.0, &[], &completion("cargo build", 0, 10.0)));
     }
 
     #[test]
     fn skips_everything_when_disabled() {
-        assert!(!should_notify(false, 0.0, &completion("cargo build", 0, 60.0)));
+        assert!(!should_notify(false, 0.0, &[], &completion("cargo build", 0, 60.0)));
     }
 
     #[test]
     fn skips_blank_commands() {
-        assert!(!should_notify(true, 0.0, &completion("   ", 0, 5.0)));
+        assert!(!should_notify(true, 0.0, &[], &completion("   ", 0, 5.0)));
     }
 
     #[test]
     fn skips_full_screen_programs_the_user_quit() {
         let mut vim = completion("vim notes.md", 0, 120.0);
         vim.used_alt_screen = true;
-        assert!(!should_notify(true, 0.0, &vim));
+        assert!(!should_notify(true, 0.0, &[], &vim));
     }
 
     #[test]

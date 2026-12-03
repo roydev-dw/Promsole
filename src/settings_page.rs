@@ -960,6 +960,50 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
                 );
             },
         );
+
+        let buf_id = Id::new("set_notify_ignore_text");
+        let mut text: String = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<String>(buf_id))
+            .filter(|t| crate::notify::parse_ignore_list(t) == s.notify_ignore)
+            .unwrap_or_else(|| s.notify_ignore.join(", "));
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "No notificar estos comandos",
+            "Separados por coma. Igual avisa si el comando hace algo más (por ejemplo cd app && make).",
+            |ui| {
+                let font = inter(app, 0.0);
+                ui.horizontal(|ui| {
+                    if settings_button(
+                        ui,
+                        th,
+                        font.clone(),
+                        "Restablecer",
+                        th.muted(),
+                        Id::new("set_notify_ignore_reset"),
+                    ) {
+                        s.notify_ignore = crate::model::default_notify_ignore();
+                        text = s.notify_ignore.join(", ");
+                    }
+                    let w = &mut ui.visuals_mut().widgets;
+                    for v in [&mut w.inactive, &mut w.hovered] {
+                        v.bg_stroke = Stroke::new(1.0, th.border());
+                    }
+                    let resp = ui.add_sized(
+                        [240.0, BUTTON_H],
+                        egui::TextEdit::singleline(&mut text)
+                            .font(font)
+                            .vertical_align(Align::Center),
+                    );
+                    if resp.changed() {
+                        s.notify_ignore = crate::notify::parse_ignore_list(&text);
+                    }
+                });
+            },
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(buf_id, text));
     }
 
     section_heading(ui, th, "Portapapeles");
@@ -1412,6 +1456,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.check_updates != app.settings.check_updates
         || s.notify_on_finish != app.settings.notify_on_finish
         || (s.notify_min_secs - app.settings.notify_min_secs).abs() > f32::EPSILON
+        || s.notify_ignore != app.settings.notify_ignore
         || s.initials != app.settings.initials
         || s.allow_osc52 != app.settings.allow_osc52
         || s.editor_command != app.settings.editor_command;

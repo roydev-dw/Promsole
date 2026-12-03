@@ -853,6 +853,8 @@ pub struct Settings {
     pub notify_on_finish: bool,
     #[serde(default)]
     pub notify_min_secs: f32,
+    #[serde(default = "default_notify_ignore")]
+    pub notify_ignore: Vec<String>,
     /// Permitir que un programa copie texto al portapapeles con OSC 52
     /// (`ESC ]52;c;<base64> ST`). Nunca se responde a lecturas (`?`).
     #[serde(default = "default_allow_osc52")]
@@ -869,6 +871,18 @@ fn default_editor_command() -> String {
 
 fn default_notify_on_finish() -> bool {
     true
+}
+
+pub fn default_notify_ignore() -> Vec<String> {
+    [
+        "cd", "ls", "ll", "la", "l", "dir", "pwd", "clear", "cls", "echo", "cat", "bat", "less", "more", "head",
+        "tail", "man", "which", "where", "type", "whoami", "history", "exit", "z", "zi", "j", "source", "export",
+        "alias", "unalias", "set", "env", "printenv", "code", "open", "explorer", "Set-Location", "sl",
+        "Get-ChildItem", "gci", "Get-Location", "gl", "Clear-Host",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 fn default_allow_osc52() -> bool {
@@ -939,6 +953,7 @@ impl Default for Settings {
             check_updates: true,
             notify_on_finish: true,
             notify_min_secs: 0.0,
+            notify_ignore: default_notify_ignore(),
             allow_osc52: true,
             editor_command: default_editor_command(),
         }
@@ -1199,10 +1214,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_settings_enable_finish_notifications_for_every_command() {
+    fn legacy_settings_enable_finish_notifications_and_default_ignored_commands() {
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.notify_on_finish);
         assert_eq!(s.notify_min_secs, 0.0);
+        assert_eq!(
+            s.notify_ignore,
+            [
+                "cd", "ls", "ll", "la", "l", "dir", "pwd", "clear", "cls", "echo", "cat", "bat", "less",
+                "more", "head", "tail", "man", "which", "where", "type", "whoami", "history", "exit", "z", "zi",
+                "j", "source", "export", "alias", "unalias", "set", "env", "printenv", "code", "open", "explorer",
+                "Set-Location", "sl", "Get-ChildItem", "gci", "Get-Location", "gl", "Clear-Host",
+            ]
+        );
     }
 
     #[test]

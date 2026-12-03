@@ -2278,6 +2278,7 @@ impl App {
             if !crate::notify::should_notify(
                 self.settings.notify_on_finish,
                 self.settings.notify_min_secs,
+                &self.settings.notify_ignore,
                 &completion,
             ) {
                 continue;
