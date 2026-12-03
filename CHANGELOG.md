@@ -1,5 +1,12 @@
 # Novedades de Promsole
 
+## 0.1.16
+
+- Arrastra las pestañas de un workspace para reordenarlas. Una línea marca dónde va a quedar y la pestaña activa no cambia.
+- Hipervínculos OSC 8: el texto que un programa marca como enlace se abre con ⌘+clic (Ctrl+clic en Windows), aunque la URL no se vea.
+- La campanita ya no depende de la API de GitHub, que limita las consultas por red (en oficinas fallaba con «sin conexión»). Además revisa cada 6 horas.
+- Arreglado: ⌘+clic en los enlaces de los bloques a veces no abría nada.
+
 ## 0.1.15
 
 - Windows: la terminal ya no se queda congelada al abrir una pestaña. Promsole ahora responde la consulta de posición del cursor (`CSI 6n`) que ConPTY hace al arrancar (PR #9).
