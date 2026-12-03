@@ -17,7 +17,17 @@ use crate::widgets;
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const API_URL: &str = "https://api.github.com/repos/roydev-dw/promsole-releases/releases/latest";
 const RELEASES_URL: &str = "https://github.com/roydev-dw/promsole-releases/releases";
-const DAY_SECS: i64 = 24 * 60 * 60;
+/// Página web de la última release: redirige al tag real y no consume la cuota
+/// de la API (60 consultas por hora e IP, que una oficina comparte).
+const LATEST_WEB_URL: &str = "https://github.com/roydev-dw/promsole-releases/releases/latest";
+/// Novedades en markdown, servidas por raw.githubusercontent (sin cuota).
+const CHANGELOG_URL: &str = "https://raw.githubusercontent.com/roydev-dw/promsole-releases/main/CHANGELOG.md";
+/// Sumidero de `curl -o` para descartar el cuerpo de la redirección.
+#[cfg(windows)]
+const NULL_SINK: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_SINK: &str = "/dev/null";
+const CHECK_EVERY_SECS: i64 = 6 * 60 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const DISK_POLL: Duration = Duration::from_secs(5);
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(60 * 60);
@@ -130,9 +140,90 @@ pub fn parse_release(json: &str) -> Option<Release> {
     Some(Release { version, url, notes })
 }
 
-fn fetch_latest() -> Result<Release, String> {
+/// Versión del tag al que apunta `releases/latest`: la URL acaba en
+/// `/releases/tag/vX.Y.Z` (la `v` inicial es opcional). `None` si la URL no
+/// tiene esa forma o la versión no es válida.
+pub fn parse_latest_redirect(location: &str) -> Option<String> {
+    let (_, tag) = location.trim().trim_end_matches('/').rsplit_once("/releases/tag/")?;
+    let tag = tag.trim();
+    if tag.is_empty() || tag.contains('/') {
+        return None;
+    }
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    parse_version(&version)?;
+    Some(version)
+}
+
+/// Notas de la versión `version` del CHANGELOG: las líneas no vacías de su
+/// sección `## <version>`, recortadas, hasta la siguiente `## ` y con un máximo
+/// de 6 líneas (la misma forma que las notas de `parse_release`).
+pub fn changelog_notes(md: &str, version: &str) -> String {
+    let wanted = version.trim().trim_start_matches(['v', 'V']);
+    let mut out: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in md.lines() {
+        let t = line.trim();
+        if let Some(heading) = t.strip_prefix("## ") {
+            inside = heading.trim().trim_start_matches(['v', 'V']) == wanted;
+            continue;
+        }
+        if inside && !t.is_empty() {
+            out.push(t);
+        }
+    }
+    out.truncate(6);
+    out.join("\n")
+}
+
+/// Ejecuta `curl` con estos argumentos y devuelve su salida estándar (texto).
+/// Oculta la consola en Windows; el tiempo máximo lo pone quien llama.
+fn curl(args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("curl");
-    cmd.args([
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn fetch_latest() -> Result<Release, String> {
+    // Vía principal: el endpoint web no tiene cuota por IP (a diferencia de la
+    // API, limitada a 60 consultas/hora que una oficina comparte).
+    if let Some(r) = fetch_latest_web() {
+        return Ok(r);
+    }
+    // Alternativa: la API de GitHub (solo si el endpoint web falla).
+    fetch_latest_api().ok_or_else(|| "GitHub no respondió".into())
+}
+
+/// Sigue la redirección de `releases/latest` para sacar el tag publicado y
+/// toma las novedades del CHANGELOG (si se puede; si no, sin notas).
+fn fetch_latest_web() -> Option<Release> {
+    let redirect = curl(&[
+        "-sS",
+        "--max-time",
+        "8",
+        "-o",
+        NULL_SINK,
+        "-w",
+        "%{redirect_url}",
+        LATEST_WEB_URL,
+    ])
+    .ok()?;
+    let version = parse_latest_redirect(&redirect)?;
+    let url = format!("{RELEASES_URL}/tag/v{version}");
+    let notes = curl(&["-sSL", "--max-time", "8", CHANGELOG_URL])
+        .ok()
+        .map(|md| changelog_notes(&md, &version))
+        .unwrap_or_default();
+    Some(Release { version, url, notes })
+}
+
+/// Última release por la API de GitHub (con cuota de 60 consultas/hora por IP).
+fn fetch_latest_api() -> Option<Release> {
+    let json = curl(&[
         "-fsSL",
         "--max-time",
         "8",
@@ -140,14 +231,8 @@ fn fetch_latest() -> Result<Release, String> {
         "Accept: application/vnd.github+json",
         API_URL,
     ])
-    .stdin(Stdio::null())
-    .stderr(Stdio::null());
-    hide_console(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("curl falló".into());
-    }
-    parse_release(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "respuesta inválida".into())
+    .ok()?;
+    parse_release(&json)
 }
 
 /// Sin esto, cada proceso hijo abre una consola que parpadea (la app no tiene consola en release).
@@ -431,7 +516,7 @@ impl State {
         self.manual = false;
     }
 
-    /// Se llama en cada cuadro: recoge el resultado y lanza la revisión diaria.
+    /// Se llama en cada cuadro: recoge el resultado y lanza la revisión periódica.
     pub fn tick(&mut self, ctx: &egui::Context, enabled: bool) {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -450,7 +535,7 @@ impl State {
                     self.failed = true;
                     self.backoff_until = Some(Instant::now() + RETRY_AFTER_ERROR);
                     if self.manual {
-                        self.status = Some("No se pudo consultar. Revisa tu conexión.".into());
+                        self.status = Some("No se pudo consultar GitHub. Intenta más tarde.".into());
                         self.manual = false;
                     }
                 }
@@ -464,7 +549,7 @@ impl State {
             && self.fake.is_none()
             && !backed_off
             && self.started.elapsed() >= FIRST_CHECK_DELAY
-            && now_secs() - self.last_check >= DAY_SECS
+            && now_secs() - self.last_check >= CHECK_EVERY_SECS
         {
             self.spawn(ctx);
         }
@@ -759,7 +844,7 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
             let last = last_check_text(now_secs(), app.updates.last_check());
             add(&last, &sub_font, th.muted(), 2.0);
             if app.updates.failed && !checking {
-                add("No se pudo revisar (sin conexión)", &sub_font, th.muted(), 2.0);
+                add("No se pudo revisar", &sub_font, th.muted(), 2.0);
             }
             let label = if checking { "Buscando…" } else { "Buscar ahora" };
             buttons.push((label.into(), false, "bell_check", BellClick::Check));
@@ -942,12 +1027,63 @@ mod tests {
         assert!(parse_release("{}").is_none());
     }
 
-    /// Consulta real a GitHub: `cargo test --release -- --ignored red_real`.
+    #[test]
+    fn version_del_redirect() {
+        let u = "https://github.com/roydev-dw/promsole-releases/releases/tag/v0.1.15";
+        assert_eq!(parse_latest_redirect(u), Some("0.1.15".into()));
+        // La `v` es opcional; se aceptan barras finales y espacios.
+        assert_eq!(
+            parse_latest_redirect("https://github.com/o/r/releases/tag/0.1.15/"),
+            Some("0.1.15".into())
+        );
+        assert_eq!(
+            parse_latest_redirect(" https://github.com/o/r/releases/tag/V1.2 "),
+            Some("1.2".into())
+        );
+        // El prerelease se conserva en el texto (lo ignora `parse_version`).
+        assert_eq!(
+            parse_latest_redirect("https://github.com/o/r/releases/tag/v0.2.0-beta.1"),
+            Some("0.2.0-beta.1".into())
+        );
+        // También valen rutas relativas, por si el Location no es absoluto.
+        assert_eq!(
+            parse_latest_redirect("/roydev-dw/promsole-releases/releases/tag/v0.1.15"),
+            Some("0.1.15".into())
+        );
+        assert_eq!(parse_latest_redirect("https://github.com/o/r/releases"), None);
+        assert_eq!(parse_latest_redirect("https://github.com/o/r/releases/tag/"), None);
+        assert_eq!(parse_latest_redirect("https://github.com/o/r/releases/tag/vbasura"), None);
+        assert_eq!(parse_latest_redirect("https://github.com/o/r/releases/tag/v0.1/x"), None);
+        assert_eq!(parse_latest_redirect(""), None);
+    }
+
+    #[test]
+    fn notas_del_changelog() {
+        let md = "# Novedades\n\n## 0.1.15\n\n- Uno\n\n- Dos\n\nDetalle\n\n## 0.1.14\n\n- Viejo\n";
+        assert_eq!(changelog_notes(md, "0.1.15"), "- Uno\n- Dos\nDetalle");
+        assert_eq!(changelog_notes(md, "0.1.14"), "- Viejo");
+        assert_eq!(changelog_notes(md, "0.1.99"), "");
+        // El encabezado puede llevar `v`, y la versión buscada también.
+        let md2 = "## v0.1.15\n- Uno\n## 0.1.14\n- Viejo";
+        assert_eq!(changelog_notes(md2, "0.1.15"), "- Uno");
+        assert_eq!(changelog_notes(md2, "v0.1.15"), "- Uno");
+        // Como máximo 6 líneas, unidas con `\n`.
+        let md3 = format!("## 0.1.15\n{}", (1..=8).map(|i| format!("- L{i}\n")).collect::<String>());
+        let notes = changelog_notes(&md3, "0.1.15");
+        assert_eq!(notes.lines().count(), 6);
+        assert!(notes.starts_with("- L1") && notes.ends_with("- L6"));
+        // Un `### sub` no cierra la sección (solo cierra `## `).
+        assert_eq!(changelog_notes("## 0.1.15\n- Uno\n### Detalle\n- Dos", "0.1.15"), "- Uno\n### Detalle\n- Dos");
+    }
+
+    /// Consulta real a GitHub por el endpoint web (sin la API):
+    /// `cargo test fetch_latest_real -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn red_real() {
+    fn fetch_latest_real() {
         let r = fetch_latest().expect("consulta");
-        println!("tag publicado: {} {}", r.version, r.url);
+        println!("última versión: {} — {}", r.version, r.url);
+        println!("novedades:\n{}", r.notes);
         assert!(parse_version(&r.version).is_some());
     }
 }
