@@ -217,7 +217,10 @@ pub fn editor_args(template: &str, file: &str, line: Option<u32>) -> Vec<String>
 
 #[cfg(target_os = "windows")]
 fn open_with_system(arg: &str) -> std::io::Result<std::process::Child> {
-    Command::new("cmd").args(["/c", "start", "", arg]).spawn()
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/c", "start", "", arg]);
+    crate::updates::hide_console(&mut cmd);
+    cmd.spawn()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -227,6 +230,25 @@ fn open_with_system(arg: &str) -> std::io::Result<std::process::Child> {
     #[cfg(not(target_os = "macos"))]
     let opener = "xdg-open";
     Command::new(opener).arg(arg).spawn()
+}
+
+/// Comando del editor. En Windows pasa por `cmd /c` para que funcionen los
+/// lanzadores `.cmd` (como `code`) y sin abrir una consola.
+fn editor_command(prog: &str, rest: &[String]) -> Command {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.arg("/c").arg(prog).args(rest);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new(prog);
+        c.args(rest);
+        c
+    };
+    crate::updates::hide_console(&mut cmd);
+    cmd
 }
 
 /// Abre el enlace sin bloquear la interfaz. Los archivos van al editor y, si
@@ -249,8 +271,7 @@ pub fn open_link(target: &LinkTarget, cwd: &Path, editor_cmd: &str) {
             let args = editor_args(editor_cmd, &file, *line);
             std::thread::spawn(move || {
                 let ok = match args.split_first() {
-                    Some((prog, rest)) => Command::new(prog)
-                        .args(rest)
+                    Some((prog, rest)) => editor_command(prog, rest)
                         .status()
                         .map(|s| s.success())
                         .unwrap_or(false),
