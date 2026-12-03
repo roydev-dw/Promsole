@@ -56,9 +56,9 @@ El paquete descarga la app del release de GitHub. Con pnpm la descarga ocurre la
 
 ### Windows a mano
 
-Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://github.com/roydev-dw/Promsole/releases), descomprímelo y ejecuta `promsole.exe`. Como la app no está firmada, es posible que aparezca SmartScreen: elige **Más información → Ejecutar de todas formas**.
+Descarga `Promsole-x.y.z-windows-x64.zip` desde la pestaña [Releases](https://github.com/roydev-dw/promsole-releases/releases), descomprímelo y ejecuta `promsole.exe`. Como la app no está firmada, es posible que aparezca SmartScreen: elige **Más información → Ejecutar de todas formas**.
 
-> El soporte de Windows es nuevo: si algo no funciona, abre un [issue](https://github.com/roydev-dw/Promsole/issues).
+> El soporte de Windows es nuevo: si algo no funciona, abre un [issue](https://github.com/roydev-dw/promsole-releases/issues).
 
 ### Desde el código
 

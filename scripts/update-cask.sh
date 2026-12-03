@@ -27,7 +27,7 @@ if [ ! -d "$TAP" ]; then
   exit 1
 fi
 
-URL="https://github.com/roydev-dw/Promsole/releases/download/v${VERSION}/Promsole-${VERSION}-macos.zip"
+URL="https://github.com/roydev-dw/promsole-releases/releases/download/v${VERSION}/Promsole-${VERSION}-macos.zip"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

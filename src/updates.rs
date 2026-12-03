@@ -15,8 +15,8 @@ use crate::theme;
 use crate::widgets;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const API_URL: &str = "https://api.github.com/repos/roydev-dw/Promsole/releases/latest";
-const RELEASES_URL: &str = "https://github.com/roydev-dw/Promsole/releases";
+const API_URL: &str = "https://api.github.com/repos/roydev-dw/promsole-releases/releases/latest";
+const RELEASES_URL: &str = "https://github.com/roydev-dw/promsole-releases/releases";
 const DAY_SECS: i64 = 24 * 60 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const DISK_POLL: Duration = Duration::from_secs(5);

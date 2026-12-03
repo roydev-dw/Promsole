@@ -8,7 +8,7 @@
 
 const path = require('node:path');
 
-const RELEASE_BASE = 'https://github.com/roydev-dw/Promsole/releases/download';
+const RELEASE_BASE = 'https://github.com/roydev-dw/promsole-releases/releases/download';
 
 function releaseUrl(version, assetName) {
   return `${RELEASE_BASE}/v${version}/${assetName}`;
