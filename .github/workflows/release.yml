@@ -8,38 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Build universal binary
-        shell: bash
-        run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          lipo -create -output target/promsole-universal \
-            target/aarch64-apple-darwin/release/promsole \
-            target/x86_64-apple-darwin/release/promsole
-      - name: Bundle app
-        shell: bash
-        run: BIN=target/promsole-universal ./bundle.sh
-      - name: Package zip and checksum
-        shell: bash
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          ditto -c -k --keepParent dist/Promsole.app "Promsole-${VER}-macos.zip"
-          shasum -a 256 "Promsole-${VER}-macos.zip" > SHA256SUMS-macos.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-macos
-          path: |
-            Promsole-*-macos.zip
-            SHA256SUMS-macos.txt
-
+  # Solo Windows: Mac se compila en local y las descargas se publican a mano en
+  # roydev-dw/promsole-releases (este repo es privado y macOS gasta minutos x10).
   windows:
     runs-on: windows-latest
     steps:
@@ -67,31 +37,3 @@ jobs:
             Promsole-*-windows-x64.zip
             SHA256SUMS-windows.txt
 
-  release:
-    needs: [macos, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: release-*
-          merge-multiple: true
-      - uses: actions/checkout@v7
-        with:
-          path: src
-      - name: Combine checksums
-        run: cat SHA256SUMS-*.txt > SHA256SUMS.txt
-      - name: Release notes from CHANGELOG.md
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          awk -v v="## $VER" '$0==v{f=1;next} /^## /{f=0} f' src/CHANGELOG.md | sed '/./,$!d' > NOTES.md
-          [ -s NOTES.md ] || echo "Promsole $VER" > NOTES.md
-          cat NOTES.md
-      - uses: softprops/action-gh-release@v2
-        with:
-          body_path: NOTES.md
-          files: |
-            Promsole-*-macos.zip
-            Promsole-*-windows-x64.zip
-            SHA256SUMS.txt
