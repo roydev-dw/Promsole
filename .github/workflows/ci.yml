@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]  # macOS se prueba en local (repo privado: macOS gasta x6 del crédito de Actions)
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
