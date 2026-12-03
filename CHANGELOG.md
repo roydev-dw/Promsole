@@ -1,5 +1,12 @@
 # Novedades de Promsole
 
+## 0.1.14
+
+- ⌘+clic (Ctrl+clic en Windows) abre enlaces: las URLs en el navegador y `archivo:línea` en tu editor (configúralo en Configuración → Enlaces).
+- Los programas pueden copiar a tu portapapeles con OSC 52 (Neovim, tmux, SSH). Se puede desactivar en Configuración.
+- Nueva acción de bloque "Copiar como Markdown": comando y salida listos para pegar.
+- Windows: ya no parpadean consolas, el .exe tiene icono y "Abrir carpeta de datos" usa el Explorador (gracias a la PR #8).
+
 ## 0.1.13
 
 - Las notificaciones ahora aparecen aunque Promsole esté en primer plano.
