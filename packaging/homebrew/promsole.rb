@@ -2,10 +2,10 @@ cask "promsole" do
   version "__VERSION__"
   sha256 "__SHA256__"
 
-  url "https://github.com/roydev-dw/Promsole/releases/download/v#{version}/Promsole-#{version}-macos.zip"
+  url "https://github.com/roydev-dw/promsole-releases/releases/download/v#{version}/Promsole-#{version}-macos.zip"
   name "Promsole"
   desc "Terminal moderna inspirada en Warp con estilo Neovim"
-  homepage "https://github.com/roydev-dw/Promsole"
+  homepage "https://github.com/roydev-dw/promsole-releases"
 
   depends_on macos: :big_sur
 

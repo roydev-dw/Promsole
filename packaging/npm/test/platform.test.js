@@ -66,7 +66,7 @@ test('expectedChecksum tolera CRLF y encuentra el asset correcto', () => {
 test('URL del release y plataformas no soportadas', () => {
   assert.equal(
     releaseUrl('0.1.0', 'SHA256SUMS.txt'),
-    'https://github.com/roydev-dw/Promsole/releases/download/v0.1.0/SHA256SUMS.txt',
+    'https://github.com/roydev-dw/promsole-releases/releases/download/v0.1.0/SHA256SUMS.txt',
   );
   assert.throws(() => assetForPlatform('linux', '0.1.0'), /Plataforma no soportada/);
   assert.throws(() => extractionForPlatform('linux', 'x', VENDOR), /Plataforma no soportada/);

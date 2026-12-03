@@ -1,6 +1,6 @@
 # Bucket de Scoop para Promsole
 
-Este bucket contiene el manifest de [Promsole](https://github.com/roydev-dw/Promsole), una terminal moderna inspirada en Warp con estilo Neovim.
+Este bucket contiene el manifest de [Promsole](https://github.com/roydev-dw/promsole-releases), una terminal moderna inspirada en Warp con estilo Neovim.
 
 Para instalarlo:
 

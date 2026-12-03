@@ -1,6 +1,6 @@
 # promsole
 
-Publica la app de escritorio [Promsole](https://github.com/roydev-dw/Promsole) como un comando de npm: `npm i -g promsole` y ya tienes `promsole` en tu PATH para abrir la terminal.
+Publica la app de escritorio [Promsole](https://github.com/roydev-dw/promsole-releases) como un comando de npm: `npm i -g promsole` y ya tienes `promsole` en tu PATH para abrir la terminal.
 
 > Terminal moderna inspirada en Warp con estilo Neovim, para **macOS** y **Windows**. Hecha en Rust con egui.
 
@@ -28,7 +28,7 @@ Cualquier argumento que pases se reenvía a la app (`promsole --run "ls"` funcio
 
 Este paquete no es una librería JS: es un instalador ligero, sin dependencias.
 
-1. Descarga el zip de la plataforma desde el [release v0.1.0 de GitHub](https://github.com/roydev-dw/Promsole/releases/tag/v0.1.0).
+1. Descarga el zip de la plataforma desde el [release v0.1.0 de GitHub](https://github.com/roydev-dw/promsole-releases/releases/tag/v0.1.0).
 2. Verifica su SHA256 contra el `SHA256SUMS.txt` de ese mismo release.
 3. Extrae la app en `vendor/` dentro del paquete (`Promsole.app` en macOS, `promsole.exe` en Windows) y le quita la cuarentena en macOS.
 4. El comando `promsole` abre la app sin bloquear tu terminal.
@@ -48,6 +48,6 @@ La app se firma de forma *ad-hoc*, sin certificado de Apple ni de Microsoft:
 
 ## Enlaces
 
-- Repositorio: https://github.com/roydev-dw/Promsole
-- Releases: https://github.com/roydev-dw/Promsole/releases
+- Descargas e issues: https://github.com/roydev-dw/promsole-releases
+- Releases: https://github.com/roydev-dw/promsole-releases/releases
 - Licencia: MIT (ver [LICENSE](LICENSE)).

@@ -11,7 +11,7 @@ fi
 
 VERSION="$1"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="roydev-dw/Promsole"
+REPO="roydev-dw/promsole-releases"
 TAG="v${VERSION}"
 ASSET="Promsole-${VERSION}-windows-x64.zip"
 URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"

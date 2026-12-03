@@ -93,7 +93,7 @@ async function install() {
 function manualInstructions() {
   let asset = 'el zip de tu plataforma';
   try { asset = platformLib.assetForPlatform(process.platform, VERSION); } catch { /* no importa */ }
-  return `Puedes descargar ${asset} a mano desde https://github.com/roydev-dw/Promsole/releases/tag/v${VERSION}, `
+  return `Puedes descargar ${asset} a mano desde https://github.com/roydev-dw/promsole-releases/releases/tag/v${VERSION}, `
     + 'extraerlo y ejecutar la app directamente.';
 }
 
