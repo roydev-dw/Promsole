@@ -492,7 +492,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         choice = Some(false);
                         ui.close();
                     }
-                    if menu_row(ui, &th, "Nuevo workspace", None, icons::layers) {
+                    if menu_row(ui, &th, "Nuevo workspace", Some(&widgets::shortcut_label("⇧⌘N")), icons::layers) {
                         choice = Some(true);
                         ui.close();
                     }

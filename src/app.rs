@@ -18,6 +18,7 @@ use crate::theme::{self, Theme};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewTab,
+    NewWorkspace,
     ClosePane,
     CloseTab,
     CloseOtherTabs,
@@ -75,6 +76,7 @@ const fn a(action: Action, name: &'static str, keys: &'static str) -> ActionInfo
 /// command palette and the keyboard shortcuts page.
 pub const ACTIONS: &[ActionInfo] = &[
     a(Action::NewTab, "Nueva pestaña", "⌘T"),
+    a(Action::NewWorkspace, "Nuevo workspace", "⌘⇧N"),
     a(Action::ClosePane, "Cerrar panel", "⌘W"),
     a(Action::CloseTab, "Cerrar pestaña", "⌘⇧W"),
     a(Action::CloseOtherTabs, "Cerrar otras pestañas", ""),
@@ -1638,6 +1640,7 @@ impl App {
                 // ⌘W (o ⌘⇧W) sobre la configuración la cierra sin tocar los paneles.
                 self.close_settings();
             }
+            Action::NewWorkspace => self.new_workspace(ctx),
             Action::NewTab => {
                 let ws = self.workspace_of_active();
                 self.new_tab_in(ctx, None, ws);
@@ -1988,6 +1991,7 @@ impl App {
         let cas = Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT;
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         let table: &[(Modifiers, Key, Action)] = &[
+            (cs, Key::N, Action::NewWorkspace),
             (cs, Key::T, Action::ReopenClosed),
             (cs, Key::W, Action::CloseTab),
             (cs, Key::B, Action::ToggleSidebar),
