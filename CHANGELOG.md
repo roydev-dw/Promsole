@@ -1,5 +1,11 @@
 # Novedades de Promsole
 
+## 0.1.19
+
+- Terminal desplegable: con ⌥Espacio (Alt+Espacio en Windows) Promsole aparece sobre cualquier app y se esconde al repetirlo. En Configuración → Terminal desplegable eliges el atajo y la opción estilo Quake (mitad superior de la pantalla, siempre encima).
+- Las líneas de recuadro en la salida de los comandos ahora son continuas y finas; al copiar se copian los caracteres reales.
+- Nuevo atajo ⌘⇧N para crear un workspace.
+
 ## 0.1.18
 
 - Los programas de pantalla completa (lazygit, htop, clientes de bases de datos…) se ven bien: las líneas de los recuadros son continuas, finas y alineadas, y los íconos ya no desplazan el resto de la fila.
