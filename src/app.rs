@@ -59,6 +59,7 @@ pub enum Action {
     ClearHistory,
     RestartSession,
     Keybindings,
+    ToggleQuake,
     Quit,
 }
 
@@ -157,6 +158,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     a(Action::ClearHistory, "Limpiar historial de comandos", ""),
     a(Action::RestartSession, "Reiniciar sesión", ""),
     a(Action::Keybindings, "Abrir atajos de teclado", "⌘/"),
+    a(Action::ToggleQuake, "Mostrar/ocultar Promsole (global)", "⌥Espacio"),
     a(Action::Quit, "Salir", "⌘Q"),
 ];
 
@@ -342,6 +344,8 @@ pub struct App {
     /// Workspace pedido por nombre → primera pestaña que espera a una segunda
     /// para formar el grupo (un workspace necesita 2 o más pestañas).
     pending_workspaces: HashMap<String, u64>,
+    /// Atajo global del terminal desplegable (`None` si no se pudo registrar).
+    pub quake: Option<crate::quake::Quake>,
 }
 
 /// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
@@ -440,6 +444,7 @@ impl App {
             control: None,
             approvals: ApprovalQueue::default(),
             pending_workspaces: HashMap::new(),
+            quake: None,
         };
         // Las capturas (y el modo de solo lectura, que es una captura) no
         // abren el servidor de control.
@@ -447,6 +452,9 @@ impl App {
             app.control = crate::control::server::start(cc.egui_ctx.clone()).ok();
         }
         app.apply_style(&cc.egui_ctx);
+        if app.settings.quake_enabled {
+            app.quake = crate::quake::Quake::new(&cc.egui_ctx, &app.settings.quake_hotkey);
+        }
         let session: SavedSession = load_json(&session_path());
         if app.settings.restore_session && !session.tabs.is_empty() {
             for t in &session.tabs {
@@ -1851,8 +1859,75 @@ impl App {
                     self.spawn_pane(p, ctx);
                 }
             }
+            Action::ToggleQuake => self.toggle_quake(ctx),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
+    }
+
+    /// Alterna la ventana: si tiene el foco se oculta; si no, se muestra y,
+    /// con el modo desplegable activo, ocupa la mitad superior del monitor.
+    fn toggle_quake(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused) == Some(true);
+        if focused {
+            #[cfg(target_os = "macos")]
+            Self::hide_app();
+            #[cfg(windows)]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Self::activate_app();
+        self.show_quake(ctx);
+    }
+
+    /// Trae la ventana al frente y, con el modo desplegable, la ubica arriba.
+    fn show_quake(&mut self, ctx: &egui::Context) {
+        self.focus_input = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+
+        if self.settings.quake_dropdown {
+            let (pos, size) = ctx.input(|i| {
+                let vp = i.viewport();
+                (
+                    vp.outer_rect.map(|r| r.min).unwrap_or(egui::Pos2::ZERO),
+                    vp.inner_rect.map(|r| r.size()).unwrap_or(egui::Vec2::ZERO),
+                )
+            });
+            if let Some(quake) = self.quake.as_mut() {
+                quake.save_current(pos, size);
+            }
+            let monitor = ctx
+                .input(|i| i.viewport().monitor_size)
+                .unwrap_or(egui::Vec2::ZERO);
+            let (pos, size) = crate::quake::dropdown_rect(monitor.x, monitor.y);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hide_app() {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        NSApplication::sharedApplication(mtm).hide(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn activate_app() {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
 
     pub fn clear_output_caches(&mut self) {
@@ -2375,6 +2450,12 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let quake = self.quake.as_ref().map_or(0, |q| q.pending.swap(0, std::sync::atomic::Ordering::SeqCst));
+        match quake {
+            crate::quake::SHOWN => self.show_quake(ctx),
+            crate::quake::BY_FOCUS => self.toggle_quake(ctx),
+            _ => {}
+        }
         self.pump_all(ctx);
         self.clear_seen_finish_marks(ctx);
         self.handle_control(ctx);

@@ -32,6 +32,7 @@ mod theme;
 mod titlebar;
 mod updates;
 mod widgets;
+mod quake;
 mod workspaces;
 
 use std::path::PathBuf;
