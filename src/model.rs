@@ -863,6 +863,15 @@ pub struct Settings {
     /// sustituyen; `{line}` vale 1 si el enlace no trae línea.
     #[serde(default = "default_editor_command")]
     pub editor_command: String,
+    /// Terminal desplegable: registrar el atajo global y alternar la ventana.
+    #[serde(default)]
+    pub quake_enabled: bool,
+    /// Atajo global del terminal desplegable ("Alt+Space" por defecto).
+    #[serde(default)]
+    pub quake_hotkey: String,
+    /// Mostrar la ventana como desplegable en la mitad superior del monitor.
+    #[serde(default)]
+    pub quake_dropdown: bool,
 }
 
 fn default_editor_command() -> String {
@@ -956,6 +965,9 @@ impl Default for Settings {
             notify_ignore: default_notify_ignore(),
             allow_osc52: true,
             editor_command: default_editor_command(),
+            quake_enabled: true,
+            quake_hotkey: "Alt+Space".into(),
+            quake_dropdown: false,
         }
     }
 }
