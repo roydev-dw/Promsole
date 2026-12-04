@@ -461,7 +461,11 @@ fn output_job(
     adapt: bool,
     min_contrast: f32,
     line_h: f32,
-) -> (LayoutJob, Vec<(Range<usize>, String)>) {
+) -> (
+    LayoutJob,
+    Vec<(Range<usize>, String)>,
+    Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>,
+) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     job.wrap.break_anywhere = true;
@@ -469,6 +473,8 @@ fn output_job(
     // líneas no puede armarse entero en cada cuadro.
     let all = buf.trimmed_lines();
     let lines = &all[crate::term::display_skip(all.len())..];
+    let mut char_index = 0usize;
+    let mut box_chars = Vec::new();
     for (li, line) in lines.iter().enumerate() {
         let mut start = 0;
         while start < line.len() {
@@ -484,16 +490,42 @@ fn output_job(
                 text.truncate(trimmed);
             }
             let fmt = text_format(th, font, &st, adapt, min_contrast, line_h);
-            job.append(&text, 0.0, fmt);
+            // Divide el texto en tramos: caracteres normales y caracteres de recuadro.
+            // Los de recuadro se pintan con TRANSPARENT para dibujarlos luego con geometría.
+            let mut pending = String::new();
+            for ch in text.chars() {
+                if let Some(glyph) = crate::boxdraw::box_segments(ch) {
+                    if !pending.is_empty() {
+                        job.append(&pending, 0.0, fmt.clone());
+                        char_index += pending.chars().count();
+                        pending.clear();
+                    }
+                    // Carácter de recuadro: color transparente, guardamos info para pintar después.
+                    let transparent_fmt = TextFormat {
+                        color: Color32::TRANSPARENT,
+                        ..fmt.clone()
+                    };
+                    job.append(&ch.to_string(), 0.0, transparent_fmt);
+                    box_chars.push((char_index, glyph, fmt.color));
+                    char_index += 1;
+                } else {
+                    pending.push(ch);
+                }
+            }
+            if !pending.is_empty() {
+                job.append(&pending, 0.0, fmt);
+                char_index += pending.chars().count();
+            }
             start = end;
         }
         if li + 1 < lines.len() {
             let fmt = text_format(th, font, &Style::default(), adapt, min_contrast, line_h);
             job.append("\n", 0.0, fmt);
+            char_index += 1;
         }
     }
     // Rangos OSC 8: la misma cuenta de caracteres que construyó el job.
-    (job, buf.osc8_ranges())
+    (job, buf.osc8_ranges(), box_chars)
 }
 
 fn cached_galley(
@@ -531,12 +563,13 @@ fn cached_galley(
             return c.galley.clone();
         }
     }
-    let (job, osc8_links) = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
+    let (job, osc8_links, box_chars) = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     *cache = Some(GalleyCache {
         key,
         galley: galley.clone(),
         osc8_links,
+        box_chars,
     });
     galley
 }
@@ -867,6 +900,33 @@ fn draw_block(
                 label = label.sense(Sense::click());
             }
             let lresp = ui.put(out_rect, label);
+            // Pintar caracteres de recuadro/bloque con geometría a celda completa.
+            if let Some(cache) = &block.cache {
+                if !cache.box_chars.is_empty() {
+                    let ppp = ui.ctx().pixels_per_point();
+                    // Ancho de un carácter normal (M) para casos de wrap.
+                    let char_w = out_g.pos_from_cursor(CCursor::new(1)).min.x
+                        - out_g.pos_from_cursor(CCursor::new(0)).min.x;
+                    for &(idx, glyph, color) in &cache.box_chars {
+                        let a = out_g.pos_from_cursor(CCursor::new(idx));
+                        let b = out_g.pos_from_cursor(CCursor::new(idx + 1));
+                        // Si el salto de línea hace que x1 salte a la fila siguiente, usamos char_w.
+                        let same_row = (a.min.y - b.min.y).abs() < 0.5;
+                        let x0 = a.min.x;
+                        let x1 = if same_row { b.min.x } else { x0 + char_w.max(1.0) };
+                        let row_top = a.min.y;
+                        let row_bottom = a.max.y;
+                        let cell = Rect::from_min_max(
+                            pos2(out_rect.min.x + x0, out_rect.min.y + row_top),
+                            pos2(out_rect.min.x + x1, out_rect.min.y + row_bottom),
+                        );
+                        // Solo pintar si la celda intersecta el rect visible.
+                        if cell.intersects(ui.clip_rect()) {
+                            crate::boxdraw::paint_box(ui.painter(), cell, glyph, color, ppp);
+                        }
+                    }
+                }
+            }
             if let Some((range, target)) = &hover_link {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 paint_link_underline(

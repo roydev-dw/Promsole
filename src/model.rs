@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, TimeZone};
+use egui::Color32;
 use serde::{Deserialize, Serialize};
 
 use crate::git::GitStatus;
@@ -30,6 +31,8 @@ pub struct GalleyCache {
     pub galley: Arc<egui::Galley>,
     /// Rangos de caracteres (índices en el texto del galley) con sus URIs (OSC 8).
     pub osc8_links: Vec<(Range<usize>, String)>,
+    /// Caracteres de recuadro/bloque: (índice en el texto del galley, glifo, color original).
+    pub box_chars: Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>,
 }
 
 pub struct Block {
