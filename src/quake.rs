@@ -5,10 +5,17 @@
 //! llegará en una iteración posterior.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+
+/// La app ya se mostró en el manejador del atajo (macOS); falta la geometría.
+pub const SHOWN: u8 = 1;
+/// La app ya se ocultó en el manejador del atajo (macOS).
+pub const HIDDEN: u8 = 2;
+/// Decidir en el hilo de la interfaz según el foco (Windows).
+pub const BY_FOCUS: u8 = 3;
 
 /// Error que se muestra cuando el atajo no pudo registrarse.
 pub const REGISTER_ERROR: &str = "No se pudo registrar el atajo; puede que otra app lo esté usando";
@@ -53,6 +60,30 @@ fn parse_code(s: &str) -> Option<Code> {
     }
 }
 
+/// Alterna la app desde el manejador del atajo. Devuelve qué hizo.
+#[cfg(target_os = "macos")]
+fn toggle_native() -> u8 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return BY_FOCUS;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    if app.isActive() && !app.isHidden() {
+        app.hide(None);
+        HIDDEN
+    } else {
+        app.unhide(None);
+        app.activateIgnoringOtherApps(true);
+        SHOWN
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn toggle_native() -> u8 {
+    BY_FOCUS
+}
+
 /// Rectángulo del desplegable dentro del monitor: esquina superior izquierda
 /// y mitad del alto del monitor.
 pub fn dropdown_rect(monitor_w: f32, monitor_h: f32) -> (egui::Pos2, egui::Vec2) {
@@ -64,7 +95,8 @@ pub fn dropdown_rect(monitor_w: f32, monitor_h: f32) -> (egui::Pos2, egui::Vec2)
 pub struct Quake {
     manager: GlobalHotKeyManager,
     current: Option<HotKey>,
-    pub pending: Arc<AtomicBool>,
+    /// Pulsación pendiente: 0 nada, [`SHOWN`], [`HIDDEN`] o [`BY_FOCUS`].
+    pub pending: Arc<AtomicU8>,
     pub error: Option<String>,
     saved: Option<(egui::Pos2, egui::Vec2)>,
 }
@@ -76,17 +108,19 @@ impl Quake {
         let manager = GlobalHotKeyManager::new().ok()?;
         manager.register(current).ok()?;
 
-        let pending = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicU8::new(0));
         let flag = Arc::clone(&pending);
         let ctx = ctx.clone();
-        std::thread::spawn(move || loop {
-            if let Ok(ev) = GlobalHotKeyEvent::receiver().recv() {
-                if ev.state == HotKeyState::Pressed {
-                    flag.store(true, Ordering::SeqCst);
-                    ctx.request_repaint();
-                }
+        // En macOS el manejador corre en el hilo principal (evento de Carbon):
+        // mostrar u ocultar ahí mismo funciona aunque la app esté oculta y
+        // egui no esté pintando cuadros.
+        GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+            if ev.state != HotKeyState::Pressed {
+                return;
             }
-        });
+            flag.store(toggle_native(), Ordering::SeqCst);
+            ctx.request_repaint();
+        }));
 
         Some(Self {
             manager,
@@ -122,7 +156,10 @@ impl Quake {
 
     /// Geometría normal guardada antes de pasar a modo desplegable.
     pub(crate) fn save_current(&mut self, pos: egui::Pos2, size: egui::Vec2) {
-        self.saved = Some((pos, size));
+        // Sólo la primera vez: después la ventana ya está desplegada.
+        if self.saved.is_none() {
+            self.saved = Some((pos, size));
+        }
     }
 
     /// Recupera la geometría guardada, si la hay.

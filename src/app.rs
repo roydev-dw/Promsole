@@ -1875,12 +1875,17 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             return;
         }
+        #[cfg(target_os = "macos")]
+        Self::activate_app();
+        self.show_quake(ctx);
+    }
 
+    /// Trae la ventana al frente y, con el modo desplegable, la ubica arriba.
+    fn show_quake(&mut self, ctx: &egui::Context) {
+        self.focus_input = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        #[cfg(target_os = "macos")]
-        Self::activate_app();
 
         if self.settings.quake_dropdown {
             let (pos, size) = ctx.input(|i| {
@@ -2445,8 +2450,11 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.quake.as_ref().is_some_and(|q| q.pending.swap(false, std::sync::atomic::Ordering::SeqCst)) {
-            self.toggle_quake(ctx);
+        let quake = self.quake.as_ref().map_or(0, |q| q.pending.swap(0, std::sync::atomic::Ordering::SeqCst));
+        match quake {
+            crate::quake::SHOWN => self.show_quake(ctx),
+            crate::quake::BY_FOCUS => self.toggle_quake(ctx),
+            _ => {}
         }
         self.pump_all(ctx);
         self.clear_seen_finish_marks(ctx);
