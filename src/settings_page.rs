@@ -928,6 +928,49 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         |ui| switch(ui, th, &mut s.close_on_exit, Id::new("set_close_on_exit")),
     );
 
+    section_heading(ui, th, "Terminal desplegable");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Atajo global para mostrar u ocultar Promsole",
+        "Funciona desde cualquier app: si Promsole está al frente se oculta, si no, aparece con el cursor listo para escribir.",
+        |ui| switch(ui, th, &mut s.quake_enabled, Id::new("set_quake_enabled")),
+    );
+
+    if s.quake_enabled {
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "Atajo",
+            "Elige una combinación que no use otra app.",
+            |ui| {
+                let font = inter(app, 0.0);
+                ui.horizontal(|ui| {
+                    for (value, label) in crate::quake::HOTKEY_CHOICES {
+                        let color = if s.quake_hotkey == *value { th.accent } else { th.muted() };
+                        if settings_button(ui, th, font.clone(), label, color, Id::new(("set_quake_key", *value))) {
+                            s.quake_hotkey = value.to_string();
+                        }
+                    }
+                });
+            },
+        );
+        if let Some(err) = app.quake.as_ref().and_then(|q| q.error.as_deref()) {
+            ui.label(egui::RichText::new(err).color(th.error()).font(inter(app, 0.0)));
+        }
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "Desplegar desde arriba (estilo Quake)",
+            "Al mostrarla, la ventana ocupa la mitad superior de la pantalla, a todo el ancho y siempre encima de las demás.",
+            |ui| switch(ui, th, &mut s.quake_dropdown, Id::new("set_quake_dropdown")),
+        );
+    }
+
     section_heading(ui, th, "Avisos");
 
     row_with_desc(
@@ -1459,13 +1502,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.notify_ignore != app.settings.notify_ignore
         || s.initials != app.settings.initials
         || s.allow_osc52 != app.settings.allow_osc52
-        || s.editor_command != app.settings.editor_command;
+        || s.editor_command != app.settings.editor_command
+        || s.quake_enabled != app.settings.quake_enabled
+        || s.quake_hotkey != app.settings.quake_hotkey
+        || s.quake_dropdown != app.settings.quake_dropdown;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {
             app.history.reimport_if_missing();
             app.history_dirty = true;
         }
-        app.settings = s;
+        let old = std::mem::replace(&mut app.settings, s);
+        app.apply_quake_settings(&old, &ctx);
         if changed_font || changed_adapt || changed_contrast || changed_line_height {
             app.clear_output_caches();
         }

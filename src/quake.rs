@@ -84,6 +84,22 @@ fn toggle_native() -> u8 {
     BY_FOCUS
 }
 
+/// Atajos que se ofrecen en Configuración: (valor guardado, etiqueta).
+#[cfg(target_os = "macos")]
+pub const HOTKEY_CHOICES: &[(&str, &str)] = &[
+    ("Alt+Space", "⌥Espacio"),
+    ("Ctrl+Backquote", "⌃`"),
+    ("F12", "F12"),
+    ("Alt+Super+KeyT", "⌥⌘T"),
+];
+#[cfg(not(target_os = "macos"))]
+pub const HOTKEY_CHOICES: &[(&str, &str)] = &[
+    ("Alt+Space", "Alt+Espacio"),
+    ("Ctrl+Backquote", "Ctrl+`"),
+    ("F12", "F12"),
+    ("Alt+Super+KeyT", "Alt+Win+T"),
+];
+
 /// Rectángulo del desplegable dentro del monitor: esquina superior izquierda
 /// y mitad del alto del monitor.
 pub fn dropdown_rect(monitor_w: f32, monitor_h: f32) -> (egui::Pos2, egui::Vec2) {
@@ -103,10 +119,23 @@ pub struct Quake {
 
 impl Quake {
     /// Crea el manager, registra el atajo y escucha sus pulsaciones en un hilo.
-    pub fn new(ctx: &egui::Context, hotkey: &str) -> Option<Self> {
-        let current = parse_hotkey(hotkey)?;
+    /// Con `enabled` en falso el manager queda creado pero sin atajo: el
+    /// manejador del evento sólo puede instalarse una vez por proceso.
+    pub fn new(ctx: &egui::Context, hotkey: &str, enabled: bool) -> Option<Self> {
         let manager = GlobalHotKeyManager::new().ok()?;
-        manager.register(current).ok()?;
+        let mut error = None;
+        let current = if enabled {
+            let hk = parse_hotkey(hotkey);
+            match hk.map(|h| manager.register(h)) {
+                Some(Ok(())) => hk,
+                _ => {
+                    error = Some(REGISTER_ERROR.to_string());
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         let pending = Arc::new(AtomicU8::new(0));
         let flag = Arc::clone(&pending);
@@ -124,11 +153,19 @@ impl Quake {
 
         Some(Self {
             manager,
-            current: Some(current),
+            current,
             pending,
-            error: None,
+            error,
             saved: None,
         })
+    }
+
+    /// Quita el atajo registrado (interruptor apagado).
+    pub fn disable(&mut self) {
+        if let Some(old) = self.current.take() {
+            let _ = self.manager.unregister(old);
+        }
+        self.error = None;
     }
 
     /// Reemplaza el atajo actual, conservando el anterior si el nuevo falla.
@@ -163,7 +200,6 @@ impl Quake {
     }
 
     /// Recupera la geometría guardada, si la hay.
-    #[allow(dead_code)]
     pub(crate) fn take_saved(&mut self) -> Option<(egui::Pos2, egui::Vec2)> {
         self.saved.take()
     }
@@ -172,6 +208,13 @@ impl Quake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todas_las_opciones_se_interpretan() {
+        for (v, _) in HOTKEY_CHOICES {
+            assert!(parse_hotkey(v).is_some(), "{v}");
+        }
+    }
 
     #[test]
     fn parse_hotkey_acepta_atajos_del_nucleo() {

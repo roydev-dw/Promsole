@@ -452,9 +452,11 @@ impl App {
             app.control = crate::control::server::start(cc.egui_ctx.clone()).ok();
         }
         app.apply_style(&cc.egui_ctx);
-        if app.settings.quake_enabled {
-            app.quake = crate::quake::Quake::new(&cc.egui_ctx, &app.settings.quake_hotkey);
-        }
+        app.quake = crate::quake::Quake::new(
+            &cc.egui_ctx,
+            &app.settings.quake_hotkey,
+            app.settings.quake_enabled,
+        );
         let session: SavedSession = load_json(&session_path());
         if app.settings.restore_session && !session.tabs.is_empty() {
             for t in &session.tabs {
@@ -1878,6 +1880,26 @@ impl App {
         #[cfg(target_os = "macos")]
         Self::activate_app();
         self.show_quake(ctx);
+    }
+
+    /// Aplica cambios del atajo global y del modo desplegable hechos en la
+    /// página de Configuración.
+    pub fn apply_quake_settings(&mut self, old: &crate::model::Settings, ctx: &egui::Context) {
+        let s = &self.settings;
+        if let Some(q) = self.quake.as_mut() {
+            if !s.quake_enabled {
+                q.disable();
+            } else if !old.quake_enabled || s.quake_hotkey != old.quake_hotkey {
+                q.set_hotkey(&s.quake_hotkey);
+            }
+            if old.quake_dropdown && !s.quake_dropdown {
+                if let Some((pos, size)) = q.take_saved() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            }
+        }
     }
 
     /// Trae la ventana al frente y, con el modo desplegable, la ubica arriba.
