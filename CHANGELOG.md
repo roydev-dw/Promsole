@@ -1,5 +1,13 @@
 # Novedades de Promsole
 
+## 0.1.20
+
+- Nuevo diseño de bloques: cada comando es una tarjeta con la ruta · rama, el estado (● en curso, ✓ o ✗ salida N) y la duración. Los comandos sin salida, como cd, quedan como filas compactas.
+- Salida estructurada: los pares «clave: valor» se muestran como tarjetas, las listas con ✓/✗/◌ con su estado y los avisos ⚠ como un banner ámbar. Con «Texto original» vuelves a ver la salida tal cual.
+- Los avisos de actualización (por ejemplo, pnpm 11.20.0 → 12.26.0) aparecen en un pie con el comando sugerido; un clic lo escribe en la línea de comandos sin ejecutarlo.
+- Barra lateral renovada: tarjetas con la ruta, la rama, el último comando, «▲ N avisos» y una barra de progreso para los programas que la informan (OSC 9;4). El buscador de pestañas usa una lupa.
+- Arreglado: la cabecera de un comando encolado a veces mostraba la rama anterior.
+
 ## 0.1.19
 
 - Terminal desplegable: con ⌥Espacio (Alt+Espacio en Windows) Promsole aparece sobre cualquier app y se esconde al repetirlo. En Configuración → Terminal desplegable eliges el atajo y la opción estilo Quake (mitad superior de la pantalla, siempre encima).
