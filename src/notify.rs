@@ -282,8 +282,23 @@ fn send_native_notification(content: &NotificationContent) {
     }
 }
 
+/// Modo captura (`--screenshot`): no se envía ninguna notificación del sistema.
+static CAPTURE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_capture_mode(on: bool) {
+    CAPTURE_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// ¿Se pueden enviar notificaciones del sistema ahora?
+pub fn notifications_allowed() -> bool {
+    !CAPTURE_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 pub fn send_system_notification(content: &NotificationContent) {
+    if !notifications_allowed() {
+        return;
+    }
     let content = content.clone();
     std::thread::spawn(move || {
         if NSBundle::mainBundle().bundleIdentifier().is_some() {
@@ -337,6 +352,17 @@ mod tests {
 
     fn notify(command: &str) -> bool {
         should_notify(true, 0.0, &ignore_list(), &completion(command, 0, 0.1))
+    }
+
+    #[test]
+    fn modo_captura_bloquea_las_notificaciones() {
+        assert!(notifications_allowed());
+        set_capture_mode(true);
+        assert!(!notifications_allowed());
+        // No debe lanzar nada ni entrar en pánico.
+        send_system_notification(&notification_content(&completion("sleep 5", 0, 5.0), None));
+        set_capture_mode(false);
+        assert!(notifications_allowed());
     }
 
     #[test]

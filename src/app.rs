@@ -362,6 +362,8 @@ impl App {
         // A check's screenshot never overwrites the person's saved session.
         let readonly = screenshot.is_some() && std::env::var("TS_DATA_DIR").is_err();
         let screenshot_on = screenshot.is_some();
+        // Una captura nunca debe disparar notificaciones del sistema.
+        crate::notify::set_capture_mode(screenshot_on);
         let settings: Settings = load_json(&settings_path());
         let mut history: History = load_json(&history_path());
         let history_dirty = if settings.import_shell_history && !history.imported_shell_history {
