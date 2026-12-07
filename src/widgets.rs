@@ -155,6 +155,31 @@ pub fn search_field_at(
     placeholder: &str,
     rect: Rect,
 ) -> egui::Response {
+    search_field_core(ui, app, id, text, placeholder, rect, true)
+}
+
+/// Igual que `search_field_at` pero sin la regla inferior: la barra lateral
+/// dibuja su propio divisor del ancho de las tarjetas.
+pub fn search_field_bare(
+    ui: &mut egui::Ui,
+    app: &App,
+    id: egui::Id,
+    text: &mut String,
+    placeholder: &str,
+    rect: Rect,
+) -> egui::Response {
+    search_field_core(ui, app, id, text, placeholder, rect, false)
+}
+
+fn search_field_core(
+    ui: &mut egui::Ui,
+    app: &App,
+    id: egui::Id,
+    text: &mut String,
+    placeholder: &str,
+    rect: Rect,
+    rule: bool,
+) -> egui::Response {
     let th = &app.theme;
     let font = app.ui_font(0.0);
     let p = ui.painter();
@@ -188,7 +213,9 @@ pub fn search_field_at(
     );
     // La regla usa el rectángulo REAL del campo (no el solicitado), así
     // termina exactamente donde termina el TextEdit.
-    ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, Stroke::new(1.0, nvim_border(th)));
+    if rule {
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, Stroke::new(1.0, nvim_border(th)));
+    }
     resp
 }
 

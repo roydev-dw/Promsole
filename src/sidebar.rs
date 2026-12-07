@@ -13,37 +13,143 @@ use crate::theme::{self, Theme};
 use crate::widgets;
 use crate::workspaces::{self, Item};
 
+/// Alto de referencia de una tarjeta (los tests de arrastre y la fila de
+/// Configuración lo usan; las pestañas miden su alto según el contenido).
 const ROW_H: f32 = 66.0;
 const BTN: f32 = icons::BTN;
-/// Holgura vertical dentro de la tarjeta (arriba y abajo).
-const CARD_PAD_Y: f32 = 8.0;
-/// Interlineado entre las tres líneas de texto de la tarjeta.
-const LINE_GAP: f32 = 4.0;
-/// Las cajas de línea llevan más aire abajo (descendentes) que tinta arriba:
-/// se baja el bloque para que la tinta quede simétrica en la tarjeta.
-const INK_SHIFT: f32 = 2.0;
+/// Radio, padding y separación de las tarjetas («2c Cards con preview»).
+const CARD_RADIUS: f32 = 6.0;
+const CARD_PAD: f32 = 11.0;
+const CARD_GAP: f32 = 9.0;
+/// Aire entre las filas de texto dentro de la tarjeta.
+const LINE_GAP: f32 = 3.0;
+/// Aire antes de la caja del comando y de la barra de progreso.
+const BLOCK_GAP: f32 = 8.0;
+const CMD_PAD: f32 = 7.0;
+const CMD_RADIUS: f32 = 4.0;
+const PROGRESS_H: f32 = 2.0;
+const STATE_DOT_R: f32 = 2.0;
 
-/// Centros verticales de las líneas que realmente se dibujan (2 o 3), con
-/// interlineado uniforme y el bloque centrado dentro de la tarjeta.
-fn line_centers(p: &egui::Painter, rect: Rect, fonts: &[FontId]) -> Vec<f32> {
-    let heights: Vec<f32> = fonts
-        .iter()
-        .map(|f| p.layout_no_wrap("Hg".into(), f.clone(), Color32::WHITE).size().y)
-        .collect();
-    let total = heights.iter().sum::<f32>() + LINE_GAP * heights.len().saturating_sub(1) as f32;
-    let available = (rect.height() - 2.0 * CARD_PAD_Y).max(0.0);
-    let mut y = if total <= available {
-        rect.top() + CARD_PAD_Y + (available - total) * 0.5
-    } else {
-        rect.top() + (rect.height() - total) * 0.5
-    };
-    y += INK_SHIFT;
-    let mut centers = Vec::with_capacity(heights.len());
-    for h in heights {
-        centers.push(y + h * 0.5);
-        y += h + LINE_GAP;
+/// Escalas de fuente respecto del título.
+const PATH_SCALE: f32 = 0.9;
+const CMD_SCALE: f32 = 0.82;
+
+/// Texto «N aviso(s)» del indicador derecho.
+fn warnings_label(n: usize) -> String {
+    if n == 1 { "1 aviso".to_string() } else { format!("{n} avisos") }
+}
+
+/// Cuántos avisos (`Segment::Warning`) hay en los segmentos.
+fn count_warnings(segs: &[crate::structured::Segment]) -> usize {
+    segs.iter().filter(|s| matches!(s, crate::structured::Segment::Warning { .. })).count()
+}
+
+/// Avisos del bloque: usa la caché de segmentos si el panel ya lo dibujó; si no
+/// parsea la salida y memoriza el resultado (sólo se recalcula si cambia).
+fn block_warnings(ctx: &egui::Context, pane: crate::model::PaneId, index: usize, block: &crate::model::Block) -> usize {
+    if let Some(c) = &block.cache {
+        return count_warnings(&c.segments);
     }
-    centers
+    if block.output.is_empty() {
+        return 0;
+    }
+    let key = Id::new(("sidebar_warns", pane, index, block.output.version));
+    if let Some(n) = ctx.data(|d| d.get_temp::<usize>(key)) {
+        return n;
+    }
+    let n = parse_warnings(&block.output);
+    ctx.data_mut(|d| d.insert_temp(key, n));
+    n
+}
+
+fn parse_warnings(output: &crate::term::OutputBuffer) -> usize {
+    let text = output.plain_text();
+    let lines: Vec<&str> = text.lines().collect();
+    count_warnings(&crate::structured::parse(&lines))
+}
+
+/// Indicador derecho de la primera fila, por orden de prioridad.
+#[derive(Clone, Debug, PartialEq)]
+enum Indicator {
+    Warnings(usize),
+    Failed(i32),
+    ActiveDot,
+    RunningDot,
+    FinishDot(crate::notify::FinishMark),
+    None,
+}
+
+fn pick_indicator(
+    warnings: usize,
+    failed: Option<i32>,
+    active: bool,
+    running: bool,
+    finish: Option<crate::notify::FinishMark>,
+) -> Indicator {
+    if warnings > 0 {
+        Indicator::Warnings(warnings)
+    } else if let Some(code) = failed {
+        Indicator::Failed(code)
+    } else if active {
+        Indicator::ActiveDot
+    } else if running {
+        Indicator::RunningDot
+    } else if let Some(m) = finish {
+        Indicator::FinishDot(m)
+    } else {
+        Indicator::None
+    }
+}
+
+/// Progreso a mostrar en la barra de la tarjeta.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bar {
+    /// Porcentaje 0..=100 y color según el estado.
+    Percent(u8, crate::term::Progress),
+    Indeterminate,
+}
+
+/// `None` si no hay comando en curso; sin porcentaje, indeterminada.
+fn bar_for(running: bool, progress: Option<crate::term::Progress>) -> Option<Bar> {
+    if !running {
+        return None;
+    }
+    Some(match progress.and_then(|p| p.percent().map(|pc| (pc, p))) {
+        Some((pc, p)) => Bar::Percent(pc, p),
+        None => Bar::Indeterminate,
+    })
+}
+
+/// Rango (x0, x1) del segmento deslizante de la barra indeterminada: mide el
+/// 30 % del ancho y recorre de un borde al otro, recortado a la pista.
+fn indeterminate_span(width: f32, time: f64) -> (f32, f32) {
+    let seg = width * 0.3;
+    let phase = ((time / 1.4).fract()) as f32;
+    let start = -seg + phase * (width + seg);
+    (start.max(0.0), (start + seg).min(width))
+}
+
+fn paint_bar(p: &egui::Painter, th: &Theme, track_bg: Color32, rect: Rect, bar: Bar, time: f64) {
+    let r = rect.height() * 0.5;
+    p.rect_filled(rect, r, theme::mix(track_bg, th.foreground, 0.10));
+    let (x0, x1, color) = match bar {
+        Bar::Percent(pc, kind) => {
+            let color = match kind {
+                crate::term::Progress::Error(_) => th.error(),
+                crate::term::Progress::Paused(_) => th.warning(),
+                _ => th.accent,
+            };
+            (0.0, rect.width() * pc as f32 / 100.0, color)
+        }
+        Bar::Indeterminate => {
+            let (a, b) = indeterminate_span(rect.width(), time);
+            (a, b, th.accent)
+        }
+    };
+    if x1 - x0 >= 0.5 {
+        let fill = Rect::from_min_max(pos2(rect.left() + x0, rect.top()), pos2(rect.left() + x1, rect.bottom()));
+        p.rect_filled(fill, r, color);
+    }
 }
 
 /// Índice de inserción (0..=n) donde caería la pestaña que se arrastra,
@@ -101,10 +207,17 @@ struct Row {
     finish_mark: Option<crate::notify::FinishMark>,
     insertions: usize,
     deletions: usize,
+    /// Último comando ejecutado (el en curso, o el del último bloque).
+    last_cmd: Option<String>,
+    /// Avisos del último bloque terminado.
+    warnings: usize,
+    /// Código de salida del último bloque si falló.
+    failed: Option<i32>,
+    bar: Option<Bar>,
 }
 
 /// Convierte los items puros en filas con la información que pinta la tarjeta.
-fn build_rows(app: &App, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
+fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
     items
         .into_iter()
         .enumerate()
@@ -149,6 +262,23 @@ fn build_rows(app: &App, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
                 title = "Workspace".to_string();
             }
             let finish_mark = crate::notify::combined_mark(item.tab_ids.iter().map(|id| app.finish_marks.get(id).copied()));
+            let pane = app.panes.get(&tab.focused);
+            let last_cmd = pane
+                .and_then(|p| {
+                    p.running
+                        .as_ref()
+                        .map(|b| b.command.clone())
+                        .or_else(|| p.blocks.last().map(|b| b.command.clone()))
+                })
+                .map(|c| c.lines().next().unwrap_or_default().trim().to_string())
+                .filter(|c| !c.is_empty());
+            let last_block = pane.and_then(|p| p.blocks.len().checked_sub(1).map(|i| (i, &p.blocks[i])));
+            let warnings = match (pane, last_block) {
+                (Some(p), Some((i, b))) => block_warnings(ctx, p.id, i, b),
+                _ => 0,
+            };
+            let failed = last_block.and_then(|(_, b)| b.failed().then(|| b.exit_code.unwrap_or(1)));
+            let bar = pane.and_then(|p| bar_for(p.is_running(), p.running.as_ref().and_then(|b| b.progress)));
             Some((
                 i,
                 Row {
@@ -164,6 +294,10 @@ fn build_rows(app: &App, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
                     finish_mark,
                     insertions,
                     deletions,
+                    last_cmd,
+                    warnings,
+                    failed,
+                    bar,
                 },
             ))
         })
@@ -347,7 +481,6 @@ pub(crate) fn truncate_right(p: &egui::Painter, text: &str, font: FontId, color:
 
 /// Fondo y borde de una tarjeta, según color, estado activo y hover.
 /// Versión pastel del color de pestaña `c` (mitad hacia el blanco).
-const FINISH_DOT_GAP: f32 = 12.0;
 
 pub(crate) fn finish_mark_color(th: &Theme, mark: crate::notify::FinishMark) -> Color32 {
     match mark {
@@ -361,26 +494,31 @@ fn tab_pastel(th: &Theme, c: usize) -> Color32 {
 }
 
 fn card_colors(th: &Theme, color: Option<usize>, active: bool, hovered: bool) -> (Color32, Color32, f32) {
+    // Inactiva: igual al panel. Activa: elevada (panel + 5 % del primer plano).
+    let base = if active {
+        theme::mix(th.surface(), th.foreground, 0.05)
+    } else if hovered {
+        theme::mix(th.surface(), th.foreground, 0.03)
+    } else {
+        th.surface()
+    };
     match color {
         Some(c) => {
             // Pastel: el color de la pestaña aclarado hacia el blanco y aplicado
-            // muy diluido sobre la superficie, para un tinte apenas perceptible.
+            // muy diluido sobre la base, para un tinte apenas perceptible.
             let pastel = tab_pastel(th, c);
             let t = if active { 0.12 } else if hovered { 0.10 } else { 0.08 };
             (
-                theme::mix(th.surface(), pastel, t),
+                theme::mix(base, pastel, t),
                 theme::mix(th.surface(), pastel, if active { 0.42 } else { 0.32 }),
                 1.0,
             )
         }
-        None => {
-            let t = if active { 0.10 } else if hovered { 0.08 } else { 0.04 };
-            (
-                theme::mix(th.surface(), th.foreground, t),
-                if active { theme::mix(th.border(), th.foreground, 0.35) } else { th.border() },
-                1.0,
-            )
-        }
+        None => (
+            base,
+            if active { theme::mix(th.border(), th.foreground, 0.25) } else { th.border() },
+            1.0,
+        ),
     }
 }
 
@@ -424,6 +562,168 @@ fn paint_git_changes(
     }
 }
 
+struct CardFonts {
+    title: FontId,
+    path: FontId,
+    cmd: FontId,
+    title_h: f32,
+    path_h: f32,
+    cmd_h: f32,
+}
+
+/// Alto de la tarjeta según su contenido: título + ruta, más la caja del
+/// último comando (sólo la activa) y la barra de progreso (sólo en curso).
+fn card_height(title_h: f32, path_h: f32, cmd_h: Option<f32>, bar: bool) -> f32 {
+    2.0 * CARD_PAD
+        + title_h
+        + LINE_GAP
+        + path_h
+        + cmd_h.map(|h| BLOCK_GAP + h + 2.0 * CMD_PAD).unwrap_or(0.0)
+        + if bar { BLOCK_GAP + PROGRESS_H } else { 0.0 }
+}
+
+/// Pinta una tarjeta de pestaña/workspace. Devuelve el fondo usado, el
+/// rectángulo de la × y el centro vertical de la primera fila.
+#[allow(clippy::too_many_arguments)]
+fn paint_card(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    row: &Row,
+    rect: Rect,
+    active: bool,
+    hovered: bool,
+    in_center: bool,
+    show_cmd: bool,
+    f: &CardFonts,
+) -> (Color32, Rect, f32) {
+    let p = ui.painter().clone();
+    let (fill, edge, edge_w) = card_colors(th, row.color, active, hovered);
+    p.rect_filled(rect, CARD_RADIUS, fill);
+    p.rect_stroke(rect, CARD_RADIUS, Stroke::new(edge_w, edge), StrokeKind::Inside);
+    if in_center {
+        p.rect_stroke(rect.expand(1.0), CARD_RADIUS, Stroke::new(2.0, th.accent), StrokeKind::Inside);
+    }
+    let soft = theme::mix(fill, th.foreground, 0.72);
+    let (l, r) = (rect.left() + CARD_PAD, rect.right() - CARD_PAD);
+    let inner_w = r - l;
+    let is_ws = row.workspace.is_some();
+    let mut y = rect.top() + CARD_PAD;
+
+    // ------------------------------------------------------------- fila 1
+    let y1 = y + f.title_h * 0.5;
+    let icon_c = if active { th.accent } else { soft };
+    let icon_rect = Rect::from_center_size(pos2(l + 7.0, y1), vec2(icons::ICON_SIZE, icons::ICON_SIZE));
+    if is_ws {
+        icons::layers(&p, icon_rect, icon_c);
+    } else {
+        icons::terminal(&p, icon_rect, icon_c);
+    }
+    let text_x = l + 22.0;
+
+    // Indicador derecho (prioridad: avisos, falla, activa, en curso, fin).
+    let ind = pick_indicator(row.warnings, row.failed, active, row.running, row.finish_mark);
+    let ind_label: Option<(String, Color32)> = match &ind {
+        Indicator::Warnings(n) => Some((warnings_label(*n), th.warning())),
+        Indicator::Failed(c) => Some((format!("salida {c}"), th.error())),
+        _ => None,
+    };
+    let ind_slot = match (&ind, &ind_label) {
+        (_, Some((t, c))) => p.layout_no_wrap(t.clone(), f.path.clone(), *c).size().x,
+        (Indicator::ActiveDot, _) => STATE_DOT_R * 2.0,
+        (Indicator::RunningDot | Indicator::FinishDot(_), _) => 7.0,
+        _ => 0.0,
+    };
+    let cy = y1;
+    match &ind {
+        Indicator::Warnings(_) | Indicator::Failed(_) => {
+            if let Some((t, c)) = ind_label {
+                p.text(pos2(r, cy), Align2::RIGHT_CENTER, t, f.path.clone(), c);
+            }
+        }
+        Indicator::ActiveDot => {
+            p.circle_filled(pos2(r - STATE_DOT_R, cy), STATE_DOT_R, th.success());
+        }
+        Indicator::RunningDot => {
+            p.circle_filled(pos2(r - 3.5, cy), 3.0, th.accent);
+        }
+        Indicator::FinishDot(m) => {
+            p.circle_filled(pos2(r - 3.5, cy), 3.5, finish_mark_color(th, *m));
+        }
+        Indicator::None => {}
+    }
+    let mut right_edge = r - if ind_slot > 0.0 { ind_slot + 8.0 } else { 0.0 };
+    // Workspace: contador de pestañas a la izquierda del indicador.
+    if is_ws {
+        let badge = if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) };
+        let bw = p.layout_no_wrap(badge.clone(), f.path.clone(), th.muted()).size().x;
+        p.text(pos2(right_edge, cy), Align2::RIGHT_CENTER, badge, f.path.clone(), th.muted());
+        right_edge -= bw + 8.0;
+    }
+    let title_c = if active { th.foreground } else { soft };
+    let title = truncate_right(&p, &row.title, f.title.clone(), title_c, (right_edge - text_x).max(20.0));
+    p.text(pos2(text_x, cy), Align2::LEFT_CENTER, title, f.title.clone(), title_c);
+
+    // ------------------------------------------------------------- fila 2
+    y += f.title_h + LINE_GAP;
+    let y2 = y + f.path_h * 0.5;
+    let change_font = f.path.clone();
+    let has_changes = row.insertions > 0 || row.deletions > 0;
+    let mut path_right = r;
+    if has_changes {
+        let w = git_changes_width(&p, change_font.clone(), row.insertions, row.deletions);
+        paint_git_changes(&p, change_font, th, row.insertions, row.deletions, r, y2);
+        path_right -= w + 8.0;
+    }
+    if !row.branch.is_empty() {
+        let bc = theme::mix(th.muted(), th.foreground, 0.25);
+        let max = (inner_w * 0.35).min((path_right - text_x - 40.0).max(0.0));
+        if max > 24.0 {
+            let b = truncate_right(&p, &row.branch, f.path.clone(), bc, max - 16.0);
+            let bw = p.layout_no_wrap(b.clone(), f.path.clone(), bc).size().x;
+            p.text(pos2(path_right, y2), Align2::RIGHT_CENTER, b, f.path.clone(), bc);
+            icons::branch(
+                &p,
+                Rect::from_center_size(pos2(path_right - bw - 9.0, y2), vec2(14.0, 14.0)),
+                bc,
+            );
+            path_right -= bw + 16.0 + 8.0;
+        }
+    }
+    let path = truncate_left(&p, &row.path, f.path.clone(), th.muted(), (path_right - text_x).max(20.0));
+    p.text(pos2(text_x, y2), Align2::LEFT_CENTER, path, f.path.clone(), th.muted());
+    y += f.path_h;
+
+    // ------------------------------------------- fila 3a: último comando
+    if show_cmd {
+        if let Some(cmd) = &row.last_cmd {
+            y += BLOCK_GAP;
+            let sunk = if th.dark { theme::mix(fill, th.background, 0.55) } else { theme::mix(fill, th.foreground, 0.07) };
+            let bx = Rect::from_min_size(pos2(l, y), vec2(inner_w, f.cmd_h + 2.0 * CMD_PAD));
+            p.rect_filled(bx, CMD_RADIUS, sunk);
+            let prompt = "❯ ";
+            let pw = p.layout_no_wrap(prompt.into(), f.cmd.clone(), th.faint()).size().x;
+            let cy3 = bx.center().y;
+            p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, prompt, f.cmd.clone(), theme::mix(sunk, th.foreground, 0.35));
+            let cc = theme::mix(sunk, th.foreground, 0.75);
+            let t = truncate_right(&p, cmd, f.cmd.clone(), cc, (inner_w - 2.0 * CMD_PAD - pw).max(20.0));
+            p.text(pos2(bx.left() + CMD_PAD + pw, cy3), Align2::LEFT_CENTER, t, f.cmd.clone(), cc);
+            y = bx.bottom();
+        }
+    }
+
+    // --------------------------------------------- fila 3b: barra de progreso
+    if let Some(bar) = row.bar {
+        y += BLOCK_GAP;
+        let time = ui.ctx().input(|i| i.time);
+        paint_bar(&p, th, fill, Rect::from_min_size(pos2(l, y), vec2(inner_w, PROGRESS_H)), bar, time);
+        if bar == Bar::Indeterminate {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    (fill, widgets::close_rect_at(rect, y1), y1)
+}
+
 /// Panel izquierdo. Llamar desde `App::ui` cuando `sidebar_visible` es true.
 pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -433,7 +733,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
 
     let ids: Vec<u64> = app.tabs.iter().map(|t| t.id).collect();
     let items = workspaces::sidebar_items(&ids, &app.workspaces);
-    let rows = build_rows(app, items, &filter);
+    let rows = build_rows(app, &ctx, items, &filter);
     let active_id = app.tabs.get(app.active).map(|t| t.id);
     let pointer = ui.input(|i| i.pointer.hover_pos());
 
@@ -467,15 +767,16 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     pos2(hdr.left() + 0.5, hdr.bottom() - widgets::SEARCH_H),
                     pos2((split.left() - gap).max(hdr.left() + 44.0), hdr.bottom()),
                 );
-                widgets::search_field_at(ui, app, Id::new("tab_filter"), &mut tab_filter, "Buscar pestañas…", field);
+                widgets::search_field_bare(ui, app, Id::new("tab_filter"), &mut tab_filter, "Buscar pestañas…", field);
+                // Divisor de 1 px del ancho de las tarjetas, en la línea base del encabezado.
+                ui.painter().hline(hdr.x_range(), hdr.bottom() - 0.5, Stroke::new(1.0, th.border()));
                 if icons::button(ui, &th, Id::new("sidebar_split"), split, "Dividir panel a la derecha", icons::split) {
                     app.do_action(Action::SplitRight, &ctx);
                 }
                 let presp = ui.interact(plus, Id::new("sidebar_new_menu"), Sense::click());
-                if presp.hovered() || egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&presp)) {
-                    ui.painter().rect_filled(plus, icons::BTN_RADIUS, th.surface2());
-                }
-                let pcolor = if presp.hovered() { th.foreground } else { th.muted() };
+                // Botón fantasma: sin fondo; sólo cambia el color del trazo.
+                let popup_open = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&presp));
+                let pcolor = if presp.hovered() || popup_open { th.foreground } else { th.muted() };
                 icons::plus(ui.painter(), plus, pcolor);
                 if app.debug_new_menu && app.frames >= 60 {
                     app.debug_new_menu = false;
@@ -535,7 +836,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             app.tab_filter = tab_filter;
-            ui.add_space(6.0);
+            ui.add_space(10.0);
 
             // ---------------------------------------------------------- filas
             let mut clicked: Option<u64> = None;
@@ -558,9 +859,21 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 let mut drag_released = false;
                 for (i, row) in &rows {
                     if !row_rects.is_empty() {
-                        ui.add_space(2.0); // separación entre tarjetas
+                        ui.add_space(CARD_GAP); // separación entre tarjetas
                     }
-                    let slot = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover()).0;
+                    // Un workspace está activo si alguna de sus pestañas lo está.
+                    let active = active_id.map(|a| row.tab_ids.contains(&a)).unwrap_or(false)
+                        && !app.settings_selected;
+                    // Fuentes y alto: se miden ANTES de reservar el rect.
+                    let title_font = if active { app.ui_bold(0.0) } else { app.ui_font(0.0) };
+                    let size = title_font.size;
+                    let path_font = FontId::monospace((size * PATH_SCALE).max(9.0));
+                    let cmd_font = FontId::monospace((size * CMD_SCALE).max(8.0));
+                    let line_h = |f: &FontId| ui.painter().layout_no_wrap("Hg".into(), f.clone(), Color32::WHITE).size().y;
+                    let (title_h, path_h, cmd_h) = (line_h(&title_font), line_h(&path_font), line_h(&cmd_font));
+                    let show_cmd = active && row.last_cmd.is_some();
+                    let card_h = card_height(title_h, path_h, show_cmd.then_some(cmd_h), row.bar.is_some());
+                    let slot = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover()).0;
                     // La tarjeta ocupa todo el ancho del panel (8px de margen).
                     let rect = slot;
                     let id = Id::new(("sidebar_item", row.id));
@@ -571,9 +884,6 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     if resp.drag_stopped() {
                         drag_released = true;
                     }
-                    // Un workspace está activo si alguna de sus pestañas lo está.
-                    let active = active_id.map(|a| row.tab_ids.contains(&a)).unwrap_or(false)
-                        && !app.settings_selected;
                     // Zona central (50 %): soltar aquí agrupa con esta tarjeta.
                     let in_center = drag_from
                         .filter(|from| !row.tab_ids.contains(from))
@@ -594,138 +904,22 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     // interno y resp.hovered() parpadea entre cuadros.
                     let hovered = ui.rect_contains_pointer(rect);
 
-                    // Cada pestaña es una tarjeta: fondo propio y borde siempre visible.
-                    let (fill, edge, edge_w) = card_colors(&th, row.color, active, hovered);
-                    ui.painter().rect_filled(rect, 8.0, fill);
-                    ui.painter().rect_stroke(rect, 8.0, Stroke::new(edge_w, edge), StrokeKind::Inside);
-                    if in_center {
-                        ui.painter().rect_stroke(
-                            rect.expand(1.0), 8.0, Stroke::new(2.0, th.accent), StrokeKind::Inside,
-                        );
-                    }
-                    // Líneas reales de cada tarjeta, centradas verticalmente:
-                    // workspace = título (con contador) + ruta/rama; pestaña =
-                    // título + ruta + rama sólo si existe.
-                    let title_font = app.ui_bold(0.0);
-                    let path_font = FontId::monospace(11.5);
-                    let branch_font = FontId::monospace(11.5);
-                    let change_font = FontId::monospace(11.0);
-                    let is_ws = row.workspace.is_some();
-                    let has_branch = !row.branch.is_empty();
-                    let detail_font = if has_branch { &branch_font } else { &path_font };
-                    let centers = if is_ws {
-                        line_centers(ui.painter(), rect, &[title_font.clone(), detail_font.clone()])
-                    } else if has_branch {
-                        line_centers(ui.painter(), rect, &[title_font.clone(), path_font.clone(), branch_font.clone()])
-                    } else {
-                        line_centers(ui.painter(), rect, &[title_font.clone(), path_font.clone()])
+                    let fonts = CardFonts {
+                        title: title_font,
+                        path: path_font,
+                        cmd: cmd_font,
+                        title_h,
+                        path_h,
+                        cmd_h,
                     };
-                    let title_y = centers[0];
-                    let path_y = if is_ws { *centers.last().unwrap() } else { centers[1] };
-                    let branch_y = if is_ws { path_y } else { *centers.get(2).unwrap_or(&path_y) };
-                    let changes_y = if has_branch { branch_y } else { path_y };
-
-                    // Columna izquierda: capas para workspaces, ">_" para pestañas.
-                    let icon_color = th.muted();
-                    let icon_x = rect.left() + 12.0;
-                    if is_ws {
-                        icons::layers(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
-                            if active { th.accent } else { icon_color },
-                        );
-                    } else {
-                        icons::terminal(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(icon_x + 7.0, title_y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)),
-                            if active { th.accent } else { icon_color },
-                        );
-                    }
-
-                    let text_x = rect.left() + 34.0;
-                    // Zona derecha: punto de ejecución y ×, con 6px de holgura.
-                    let dot_x = rect.right() - 44.0;
-                    let text_max = (dot_x - 6.0 - text_x).max(20.0);
-                    let has_changes = row.insertions > 0 || row.deletions > 0;
-                    let changes_w = if has_changes {
-                        git_changes_width(ui.painter(), change_font.clone(), row.insertions, row.deletions)
-                    } else {
-                        0.0
-                    };
-                    let changes_right = rect.right() - 10.0;
-                    // El contador del workspace va en la fila del título, en
-                    // muted y alineado a la derecha, sin tapar la × (22 px).
-                    let badge = if is_ws { Some(if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) }) } else { None };
-                    let badge_right = rect.right() - 32.0;
-                    let badge_w = badge.as_ref().map(|b| {
-                        ui.painter().layout_no_wrap(b.clone(), path_font.clone(), th.muted()).size().x + 8.0
-                    }).unwrap_or(0.0);
-                    let ws_mark_reserve = if is_ws && row.finish_mark.is_some() { FINISH_DOT_GAP } else { 0.0 };
-                    let title_max = if is_ws {
-                        (badge_right - badge_w - 8.0 - ws_mark_reserve - text_x).max(20.0)
-                    } else {
-                        text_max
-                    };
-                    // Negrita real (Inter SemiBold), sin dibujar el texto dos veces.
-                    let title = truncate_right(ui.painter(), &row.title, title_font.clone(), th.foreground, title_max);
-                    ui.painter().text(pos2(text_x, title_y), Align2::LEFT_CENTER, title, title_font, th.foreground);
-                    if let Some(badge) = badge {
-                        ui.painter().text(
-                            pos2(badge_right, title_y), Align2::RIGHT_CENTER, badge,
-                            path_font.clone(), th.muted(),
-                        );
-                    }
-
-                    // Segunda línea: la ruta, o la rama de la pestaña activa
-                    // del workspace cuando tenemos una rama que mostrar.
-                    let path_reserve = if has_changes && !has_branch { changes_w + 10.0 } else { 0.0 };
-                    let path_max = (text_max - path_reserve).max(20.0);
-                    if !has_branch {
-                        let path = truncate_left(ui.painter(), &row.path, path_font.clone(), th.muted(), path_max);
-                        ui.painter().text(pos2(text_x, path_y), Align2::LEFT_CENTER, path, path_font.clone(), th.muted());
-                    }
-
-                    if has_branch {
-                        let branch_color = theme::mix(th.muted(), th.foreground, 0.25);
-                        icons::branch(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(text_x + 7.0, branch_y), vec2(14.0, 14.0)),
-                            branch_color,
-                        );
-                        let branch_x = text_x + 16.0;
-                        let branch_max = if has_changes {
-                            (changes_right - changes_w - 10.0 - branch_x).max(20.0)
-                        } else {
-                            (rect.right() - 10.0 - branch_x).max(20.0)
-                        };
-                        let branch = truncate_right(ui.painter(), &row.branch, branch_font.clone(), branch_color, branch_max);
-                        ui.painter().text(
-                            pos2(branch_x, branch_y),
-                            Align2::LEFT_CENTER,
-                            branch,
-                            branch_font,
-                            branch_color,
-                        );
-                    }
-                    if has_changes {
-                        paint_git_changes(
-                            ui.painter(), change_font, &th, row.insertions, row.deletions,
-                            changes_right, changes_y,
-                        );
-                    }
-
-                    // Sin distintivo: la × (22×22) aparece sólo al hover de la tarjeta.
-                    let close_rect = widgets::close_rect_at(rect, title_y);
+                    let (fill, close_rect, _title_y) =
+                        paint_card(ui, &th, row, rect, active, hovered, in_center, show_cmd, &fonts);
                     // Registrar siempre el botón: si sólo se registrara en
                     // hover, el primer clic se pierde al cambiar el foco.
                     let cresp = ui.interact(close_rect, id.with("close"), Sense::click());
-                    if row.running && !is_ws {
-                        ui.painter().circle_filled(pos2(dot_x, title_y), 3.0, th.accent);
-                    } else if let Some(mark) = row.finish_mark {
-                        let mark_x = if is_ws { badge_right - badge_w - 3.0 } else { dot_x };
-                        ui.painter().circle_filled(pos2(mark_x, title_y), 3.5, finish_mark_color(&th, mark));
-                    }
                     if hovered {
+                        // La × tapa el indicador de estado mientras el puntero está encima.
+                        ui.painter().rect_filled(close_rect, icons::BTN_RADIUS, fill);
                         widgets::paint_close(ui.painter(), close_rect, &th, cresp.hovered());
                     }
 
@@ -814,7 +1008,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         let bg = th.background;
                         ui.painter().rect_filled(
                             rect,
-                            8.0,
+                            CARD_RADIUS,
                             Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 150),
                         );
                     }
@@ -824,9 +1018,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 // ------------------------------------- fila de Configuración
                 if app.settings_view.is_some() {
                     if !rows.is_empty() {
-                        ui.add_space(2.0);
+                        ui.add_space(CARD_GAP);
                     }
-                    let slot = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover()).0;
+                    let slot = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover()).0;
                     let rect = slot;
                     let id = Id::new("sidebar_settings");
                     let resp = ui.interact(rect, id, Sense::click());
@@ -834,8 +1028,8 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let hovered = ui.rect_contains_pointer(rect);
                     // Configuración usa la misma tarjeta que las pestañas.
                     let (fill, edge, edge_w) = card_colors(&th, None, active, hovered);
-                    ui.painter().rect_filled(rect, 8.0, fill);
-                    ui.painter().rect_stroke(rect, 8.0, Stroke::new(edge_w, edge), StrokeKind::Inside);
+                    ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+                    ui.painter().rect_stroke(rect, CARD_RADIUS, Stroke::new(edge_w, edge), StrokeKind::Inside);
                     let icon_color = if active { th.foreground } else { th.muted() };
                     icons::gear(
                         ui.painter(),
@@ -973,6 +1167,73 @@ mod tests {
         // Sin movimiento y movimiento de una sola fila.
         assert_eq!(move_tab_index(4, 1, 1, 1), 1);
         assert_eq!(move_tab_index(4, 3, 2, 4), 2);
+    }
+
+    fn buffer(text: &str) -> crate::term::OutputBuffer {
+        let mut b = crate::term::OutputBuffer::new();
+        for l in text.lines() {
+            b.lines.push(l.chars().map(|ch| crate::term::Cell { ch, style: Default::default() }).collect());
+        }
+        b
+    }
+
+    #[test]
+    fn cuenta_avisos_del_ultimo_bloque() {
+        let con = buffer("RESULTADO\n✓ listo\n⚠ service_key está vacío\n  Complétalo antes de guardar.\n⚠ otro aviso\n");
+        assert_eq!(parse_warnings(&con), 2);
+        assert_eq!(parse_warnings(&buffer("hola\nmundo\n")), 0);
+        assert_eq!(warnings_label(1), "1 aviso");
+        assert_eq!(warnings_label(3), "3 avisos");
+        // Con caché de segmentos se usa esa en vez de reparsear.
+        use crate::structured::Segment;
+        let segs = vec![
+            Segment::Warning { title: "a".into(), detail: vec![] },
+            Segment::Text(0..1),
+            Segment::Warning { title: "b".into(), detail: vec![] },
+        ];
+        assert_eq!(count_warnings(&segs), 2);
+    }
+
+    #[test]
+    fn indicador_respeta_la_prioridad() {
+        use crate::notify::FinishMark;
+        let m = Some(FinishMark::Succeeded);
+        assert_eq!(pick_indicator(2, Some(1), true, true, m), Indicator::Warnings(2));
+        assert_eq!(pick_indicator(0, Some(3), true, true, m), Indicator::Failed(3));
+        assert_eq!(pick_indicator(0, None, true, true, m), Indicator::ActiveDot);
+        assert_eq!(pick_indicator(0, None, false, true, m), Indicator::RunningDot);
+        assert_eq!(pick_indicator(0, None, false, false, m), Indicator::FinishDot(FinishMark::Succeeded));
+        assert_eq!(pick_indicator(0, None, false, false, None), Indicator::None);
+    }
+
+    #[test]
+    fn barra_de_progreso_solo_en_curso() {
+        use crate::term::Progress;
+        assert_eq!(bar_for(false, Some(Progress::Normal(50))), None);
+        assert_eq!(bar_for(true, None), Some(Bar::Indeterminate));
+        assert_eq!(bar_for(true, Some(Progress::Indeterminate)), Some(Bar::Indeterminate));
+        assert_eq!(bar_for(true, Some(Progress::Normal(60))), Some(Bar::Percent(60, Progress::Normal(60))));
+    }
+
+    #[test]
+    fn segmento_indeterminado_mide_30_por_ciento_y_se_desliza() {
+        let w = 200.0;
+        // A mitad del recorrido el segmento está entero dentro de la pista.
+        let (a, b) = indeterminate_span(w, 0.7);
+        assert!((b - a - w * 0.3).abs() < 0.01, "{a} {b}");
+        for t in [0.0, 0.3, 0.9, 1.3] {
+            let (a, b) = indeterminate_span(w, t);
+            assert!(a >= 0.0 && b <= w && a <= b);
+        }
+        assert!(indeterminate_span(w, 1.0).0 > indeterminate_span(w, 0.5).0);
+    }
+
+    #[test]
+    fn alto_de_tarjeta_crece_con_el_contenido() {
+        let base = card_height(14.0, 12.0, None, false);
+        assert_eq!(base, 2.0 * CARD_PAD + 14.0 + LINE_GAP + 12.0);
+        assert!(card_height(14.0, 12.0, Some(11.0), false) > base);
+        assert_eq!(card_height(14.0, 12.0, None, true), base + BLOCK_GAP + PROGRESS_H);
     }
 
     #[test]
