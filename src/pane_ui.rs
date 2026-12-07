@@ -28,9 +28,18 @@ const RUNNING_BOTTOM_GAP: f32 = 6.0;
 /// Margen lateral de la tarjeta dentro del área de texto.
 const CARD_MARGIN_X: f32 = 8.0;
 /// Radio de las esquinas de la tarjeta.
-const CARD_RADIUS: f32 = 10.0;
+const CARD_RADIUS: f32 = 8.0;
 /// Padding horizontal del contenido dentro de la tarjeta.
-const CARD_PAD_X: f32 = 14.0;
+const CARD_PAD_X: f32 = 18.0;
+/// Alto de la fila plana de un bloque terminado con éxito y sin salida.
+const COLLAPSED_H: f32 = 32.0;
+/// Sangría izquierda de la fila plana respecto del borde de las tarjetas.
+const COLLAPSED_INDENT: f32 = 9.0;
+/// Aire entre la ruta/rama y el comando dentro de la cabecera.
+const HEADER_ROW_GAP: f32 = 8.0;
+/// Separación entre la tarjeta y el pie de sugerencia, y alto de este.
+const HINT_GAP: f32 = 8.0;
+const HINT_H: f32 = 28.0;
 /// Padding vertical de la tarjeta.
 const CARD_PAD_Y: f32 = 12.0;
 /// Borde izquierdo del texto dentro de la tarjeta (margen + padding).
@@ -42,7 +51,7 @@ const CARD_GAP_MIN: f32 = 4.0;
 /// Aire a cada lado de la línea que separa la cabecera de la salida.
 const CARD_SEP_GAP: f32 = 10.0;
 /// Radio del punto que late en un bloque en curso.
-const DOT_R: f32 = 3.5;
+const DOT_R: f32 = 2.5;
 /// Hueco entre el icono/punto y el texto de estado.
 const STATUS_GAP: f32 = 4.0;
 /// Espacio entre el ícono de estado (✓/✗) y su texto: un espacio visible.
@@ -107,7 +116,7 @@ fn block_status(
             icon_color: th.warning(),
             pulse: true,
             text: format!("en curso · {}", fmt_duration(secs)),
-            text_color: th.muted(),
+            text_color: th.warning(),
         };
     }
     let secs = block_secs(block, live);
@@ -197,19 +206,21 @@ fn card_style(
     failed: bool,
     highlighted: bool,
 ) -> (Color32, Stroke) {
+    let base = mix(th.background, th.foreground, 0.03);
     let fill = if selected {
-        mix(th.surface(), th.accent, 0.08)
+        mix(base, th.accent, 0.08)
     } else if hovered {
-        mix(th.surface(), th.foreground, 0.03)
+        mix(th.background, th.foreground, 0.05)
     } else {
-        th.surface()
+        base
     };
+    let borde = mix(th.background, th.foreground, 0.12);
     let stroke = if selected || highlighted {
         Stroke::new(1.5, th.accent)
     } else if failed {
-        Stroke::new(1.0, mix(th.border(), th.error(), 0.6))
+        Stroke::new(1.0, mix(borde, th.error(), 0.6))
     } else {
-        Stroke::new(1.0, th.border())
+        Stroke::new(1.0, borde)
     };
     (fill, stroke)
 }
@@ -353,8 +364,14 @@ struct CardHeader {
 
 impl CardHeader {
     fn height(&self) -> f32 {
-        self.row1.size().y + self.command.size().y
+        self.row1.size().y + HEADER_ROW_GAP + self.command.size().y
     }
+}
+
+/// Fuente del comando en la cabecera: la del terminal, en negrita y un poco
+/// más grande que la base.
+fn command_font(font: &FontId) -> FontId {
+    crate::fonts::mono_bold(font.size * 1.2)
 }
 
 fn card_header(
@@ -390,7 +407,7 @@ fn card_header(
         let branch = truncate_right_text(
             p,
             &block.git_branch,
-            small,
+            font,
             th.muted(),
             (inner_w * 0.4).min(small.size * 22.0),
         );
@@ -398,8 +415,8 @@ fn card_header(
             " · ",
             0.0,
             TextFormat {
-                font_id: small.clone(),
-                color: th.faint(),
+                font_id: font.clone(),
+                color: th.muted(),
                 ..Default::default()
             },
         );
@@ -407,20 +424,26 @@ fn card_header(
             &branch,
             0.0,
             TextFormat {
-                font_id: small.clone(),
+                font_id: font.clone(),
                 color: th.muted(),
                 ..Default::default()
             },
         );
     }
     let row1 = ctx.fonts_mut(|f| f.layout_job(job));
-    let prompt = ctx
-        .fonts_mut(|f| f.layout_job(LayoutJob::simple_singleline("> ".to_string(), font.clone(), th.faint())));
+    let cmd_font = command_font(font);
+    let prompt = ctx.fonts_mut(|f| {
+        f.layout_job(LayoutJob::simple_singleline(
+            "❯ ".to_string(),
+            cmd_font.clone(),
+            th.accent,
+        ))
+    });
     let lead = prompt.size().x;
     let avail = (inner_w - lead).max(48.0);
     // El job se arma FUERA de fonts_mut: command_job mide con el painter, que
     // vuelve a tomar el candado de fuentes (deadlock si se anida).
-    let cmd_job = command_job(p, &block.command, font, th.foreground, avail, avail);
+    let cmd_job = command_job(p, &block.command, &cmd_font, th.foreground, avail, avail);
     let command = ctx.fonts_mut(|f| f.layout_job(cmd_job));
     CardHeader {
         row1,
@@ -785,6 +808,8 @@ enum BlockEvent {
     CopyMarkdown(usize),
     CopyBoth(usize),
     Reinput(usize),
+    /// Escribe un texto en la línea de comandos sin ejecutarlo (pie de sugerencia).
+    EscribirEntrada(String),
     Rerun(usize),
     ClosePane,
 }
@@ -792,14 +817,23 @@ enum BlockEvent {
 // ------------------------------------------------- vista estructurada (F3)
 
 /// Ancho mínimo de una mini-tarjeta clave/valor.
-const KV_MIN_W: f32 = 150.0;
+const KV_MIN_W: f32 = 160.0;
 const KV_GAP: f32 = 8.0;
-const KV_PAD: f32 = 10.0;
-const KV_RADIUS: f32 = 8.0;
-/// Columna del icono en la lista con estado.
-const ITEM_ICON_W: f32 = 18.0;
-const ITEM_GAP: f32 = 4.0;
+const KV_PAD: f32 = 11.0;
+const KV_RADIUS: f32 = 5.0;
+/// Aire entre la etiqueta y el valor de una mini-tarjeta.
+const KV_LABEL_GAP: f32 = 4.0;
+/// Aire entre el valor y su nota entre paréntesis.
+const KV_NOTE_GAP: f32 = 7.0;
+/// Columna del icono en la lista con estado: el texto arranca 13 pt a su derecha.
+const ITEM_ICON_W: f32 = 13.0;
+/// Alto de cada renglón de la lista con estado.
+const ITEM_PITCH: f32 = 22.0;
 const WARN_PAD: f32 = 12.0;
+/// Alto de cada renglón del detalle del banner.
+const WARN_PITCH: f32 = 16.0;
+/// Aire entre el separador de sección y su título.
+const SECTION_RULE_GAP: f32 = 20.0;
 /// Padding horizontal y separación del botón «Texto original» en la cabecera.
 const TOGGLE_PAD_X: f32 = 6.0;
 const TOGGLE_GAP: f32 = 12.0;
@@ -817,21 +851,174 @@ fn kv_cell_width(width: f32, cols: usize) -> f32 {
 
 /// Fondo del banner de aviso.
 fn warn_bg(th: &Theme) -> Color32 {
-    mix(th.background, th.warning(), 0.12)
+    mix(th.background, th.warning(), 0.10)
 }
 
-/// Texto del detalle del banner: el primer plano mezclado 0.75 con el fondo
-/// del banner, subido a contraste >= 4.5:1 si el tema no alcanza.
+/// Línea superior y borde del banner de aviso.
+fn warn_line(th: &Theme) -> Color32 {
+    mix(th.background, th.warning(), 0.25)
+}
+
+/// Título del banner: el ámbar llevado un 40% hacia el primer plano.
+fn warn_title_color(th: &Theme) -> Color32 {
+    mix(th.warning(), th.foreground, 0.4)
+}
+
+/// Texto del detalle del banner: el ámbar mezclado 0.35 con el fondo, subido
+/// a contraste >= 4.5:1 sobre el banner si el tema no alcanza.
 fn warn_detail_color(th: &Theme) -> Color32 {
     let bg = warn_bg(th);
-    ensure_contrast(mix(bg, th.foreground, 0.75), bg, 4.5, th.foreground, th.background)
+    ensure_contrast(mix(th.warning(), th.background, 0.35), bg, 4.5, th.foreground, th.background)
+}
+
+/// Separador de la tarjeta (bajo la cabecera y entre secciones).
+fn card_rule(th: &Theme) -> Color32 {
+    mix(th.background, th.foreground, 0.10)
+}
+
+/// Fondo de una mini-tarjeta clave/valor.
+fn kv_fill(th: &Theme) -> Color32 {
+    mix(th.background, th.foreground, 0.05)
+}
+
+fn kv_border(th: &Theme) -> Color32 {
+    mix(th.background, th.foreground, 0.12)
+}
+
+/// Valor que se muestra como `—` tenue en las tarjetas clave/valor.
+fn kv_value_is_empty(value: &str) -> bool {
+    matches!(value.trim(), "" | "-" | "—" | "\"\"" | "null")
+}
+
+/// Separa `X (nota)` en `X` y `nota`; sin paréntesis final devuelve todo como valor.
+fn kv_split_note(value: &str) -> (&str, Option<&str>) {
+    let v = value.trim();
+    if let Some(body) = v.strip_suffix(')') {
+        if let Some(open) = body.rfind(" (") {
+            let main = body[..open].trim_end();
+            let note = body[open + 2..].trim();
+            if !main.is_empty() && !note.is_empty() {
+                return (main, Some(note));
+            }
+        }
+    }
+    (v, None)
+}
+
+/// ¿El token parece una ruta o un archivo?
+fn token_is_path(token: &str) -> bool {
+    let t = token.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\''));
+    if t.is_empty() {
+        return false;
+    }
+    if t.contains('/') || t.starts_with('~') || t.starts_with("./") || t.starts_with("../") {
+        return true;
+    }
+    match t.rfind('.') {
+        Some(i) if i > 0 => {
+            let ext = &t[i + 1..];
+            (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphabetic())
+        }
+        _ => false,
+    }
+}
+
+fn token_is_delta(token: &str, sign: char) -> bool {
+    token
+        .strip_prefix(sign)
+        .map(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false)
+}
+
+fn color_de_palabra(palabra: &str, th: &Theme) -> Color32 {
+    if palabra == "→" || palabra == "->" {
+        th.faint()
+    } else if token_is_delta(palabra, '+') {
+        th.success()
+    } else if token_is_delta(palabra, '-') {
+        th.error()
+    } else if token_is_path(palabra) {
+        th.foreground
+    } else {
+        mix(th.foreground, th.background, 0.2)
+    }
+}
+
+fn agregar_trozo(runs: &mut Vec<(String, Color32)>, texto: &str, color: Color32) {
+    if texto.is_empty() {
+        return;
+    }
+    match runs.last_mut() {
+        Some((previo, c)) if *c == color => previo.push_str(texto),
+        _ => runs.push((texto.to_string(), color)),
+    }
+}
+
+/// Parte el texto de un ítem en trozos de color: texto base, rutas, flechas y
+/// paréntesis tenues, y deltas `+N` / `-N`.
+fn item_runs(text: &str, th: &Theme) -> Vec<(String, Color32)> {
+    let base = mix(th.foreground, th.background, 0.2);
+    let mut runs: Vec<(String, Color32)> = Vec::new();
+    let mut profundidad = 0usize;
+    let mut palabra = String::new();
+    for ch in text.chars() {
+        if profundidad > 0 {
+            agregar_trozo(&mut runs, &ch.to_string(), th.faint());
+            match ch {
+                '(' => profundidad += 1,
+                ')' => profundidad -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '(' || ch.is_whitespace() {
+            let color = color_de_palabra(&palabra, th);
+            agregar_trozo(&mut runs, &palabra, color);
+            palabra.clear();
+            if ch == '(' {
+                profundidad = 1;
+                agregar_trozo(&mut runs, "(", th.faint());
+            } else {
+                agregar_trozo(&mut runs, &ch.to_string(), base);
+            }
+        } else {
+            palabra.push(ch);
+        }
+    }
+    let color = color_de_palabra(&palabra, th);
+    agregar_trozo(&mut runs, &palabra, color);
+    runs
+}
+
+/// Colores de cada palabra del texto de un pie de sugerencia: nombre y resto en
+/// tenue, versión vieja en magenta ANSI, flecha tenue y versión nueva en verde.
+fn hint_runs(text: &str, th: &Theme) -> Vec<(String, Color32)> {
+    let palabras: Vec<&str> = text.split_whitespace().collect();
+    let flecha = palabras.iter().position(|p| *p == "→" || *p == "->");
+    let mut runs = Vec::new();
+    for (i, palabra) in palabras.iter().enumerate() {
+        let color = match flecha {
+            Some(f) if i + 1 == f => th.ansi[5],
+            Some(f) if i == f => th.faint(),
+            Some(f) if i == f + 1 => th.success(),
+            _ => th.muted(),
+        };
+        if i > 0 {
+            runs.push((" ".to_string(), th.muted()));
+        }
+        runs.push((palabra.to_string(), color));
+    }
+    runs
 }
 
 type BoxChars = Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>;
 
 /// Un segmento ya medido: su alto se conoce antes de reservar la tarjeta.
 enum Laid {
-    Section(Arc<egui::Galley>),
+    Section {
+        galley: Arc<egui::Galley>,
+        separator: bool,
+    },
     Grid {
         cells: Vec<(Arc<egui::Galley>, Arc<egui::Galley>)>,
         cols: usize,
@@ -840,8 +1027,10 @@ enum Laid {
     },
     Items(Vec<(ItemStatus, Arc<egui::Galley>)>),
     Warning {
+        icon: Arc<egui::Galley>,
         title: Arc<egui::Galley>,
         detail: Option<Arc<egui::Galley>>,
+        flush: bool,
     },
     Text {
         galley: Arc<egui::Galley>,
@@ -852,15 +1041,19 @@ enum Laid {
 impl Laid {
     fn height(&self) -> f32 {
         match self {
-            Laid::Section(g) => g.size().y,
+            Laid::Section { galley, separator } => {
+                let lead = if *separator {
+                    CARD_SEP_GAP + 1.0 + SECTION_RULE_GAP
+                } else {
+                    CARD_SEP_GAP
+                };
+                lead + galley.size().y
+            }
             Laid::Grid { row_h, .. } => {
                 row_h.iter().sum::<f32>() + KV_GAP * row_h.len().saturating_sub(1) as f32
             }
-            Laid::Items(items) => {
-                items.iter().map(|(_, g)| g.size().y).sum::<f32>()
-                    + ITEM_GAP * items.len().saturating_sub(1) as f32
-            }
-            Laid::Warning { title, detail } => {
+            Laid::Items(items) => items.iter().map(|(_, g)| g.size().y).sum::<f32>(),
+            Laid::Warning { title, detail, .. } => {
                 2.0 * WARN_PAD
                     + title.size().y
                     + detail.as_ref().map(|d| 4.0 + d.size().y).unwrap_or(0.0)
@@ -872,11 +1065,11 @@ impl Laid {
 
 /// Espacio entre un encabezado de sección y su contenido: el mismo para
 /// cualquier tipo de contenido (tarjetas, lista, aviso o texto).
-const SECTION_GAP: f32 = 6.0;
+const SECTION_GAP: f32 = 15.0;
 
 /// Espacio que sigue al segmento `prev`.
 fn laid_gap_after(prev: &Laid) -> f32 {
-    if matches!(prev, Laid::Section(_)) {
+    if matches!(prev, Laid::Section { .. }) {
         SECTION_GAP
     } else {
         CARD_SEP_GAP
@@ -892,20 +1085,6 @@ fn laid_total_height(laid: &[Laid]) -> f32 {
             .sum::<f32>()
 }
 
-/// Maqueta un texto envuelto. Sólo toma el candado de fuentes aquí, nunca
-/// anidado con mediciones del painter.
-fn wrapped_galley(
-    ctx: &egui::Context,
-    text: &str,
-    font: &FontId,
-    color: Color32,
-    wrap: f32,
-) -> Arc<egui::Galley> {
-    let mut job = LayoutJob::simple(text.to_string(), font.clone(), color, wrap);
-    job.wrap.break_anywhere = true;
-    ctx.fonts_mut(|f| f.layout_job(job))
-}
-
 fn line_is_blank(line: &[Cell]) -> bool {
     line.iter().all(|c| c.ch.is_whitespace())
 }
@@ -917,7 +1096,6 @@ fn layout_structured(
     p: &egui::Painter,
     th: &Theme,
     font: &FontId,
-    small: &FontId,
     segs: &[Segment],
     lines: &[Vec<Cell>],
     w: f32,
@@ -929,31 +1107,98 @@ fn layout_structured(
     for seg in segs {
         match seg {
             Segment::Section(title) => {
-                let t = title.to_uppercase();
-                out.push(Laid::Section(wrapped_galley(ctx, &t, small, th.muted(), w)));
+                let titulo_font = FontId::new(font.size * 0.8, font.family.clone());
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = w;
+                job.wrap.break_anywhere = true;
+                job.append(
+                    &title.to_uppercase(),
+                    0.0,
+                    TextFormat {
+                        font_id: titulo_font.clone(),
+                        color: th.muted(),
+                        extra_letter_spacing: titulo_font.size * 0.15,
+                        ..Default::default()
+                    },
+                );
+                let galley = ctx.fonts_mut(|f| f.layout_job(job));
+                out.push(Laid::Section {
+                    galley,
+                    separator: !out.is_empty(),
+                });
             }
             Segment::KeyValues(pairs) => {
                 let cols = kv_columns(w, pairs.len());
                 let cell_w = kv_cell_width(w, cols);
                 let inner = (cell_w - 2.0 * KV_PAD).max(20.0);
+                let label_font = FontId::new(font.size * 0.95, font.family.clone());
+                let value_font = FontId::new(font.size * 1.2, font.family.clone());
                 let mut cells = Vec::new();
                 for (k, v) in pairs {
                     // Truncar mide con el painter: va antes de tomar fonts_mut.
-                    let k = truncate_right_text(p, k, small, th.muted(), inner);
-                    let v = truncate_right_text(p, v, font, th.foreground, inner);
+                    let k = truncate_right_text(p, k, &label_font, th.muted(), inner);
                     let kg = ctx.fonts_mut(|f| {
-                        f.layout_job(LayoutJob::simple_singleline(k, small.clone(), th.muted()))
+                        f.layout_job(LayoutJob::simple_singleline(
+                            k,
+                            label_font.clone(),
+                            th.muted(),
+                        ))
                     });
-                    let vg = ctx.fonts_mut(|f| {
-                        f.layout_job(LayoutJob::simple_singleline(v, font.clone(), th.foreground))
-                    });
+                    let vg = if kv_value_is_empty(v) {
+                        ctx.fonts_mut(|f| {
+                            f.layout_job(LayoutJob::simple_singleline(
+                                "—".to_string(),
+                                value_font.clone(),
+                                th.faint(),
+                            ))
+                        })
+                    } else {
+                        let (principal, nota) = kv_split_note(v);
+                        let nota_w = nota
+                            .map(|n| {
+                                p.layout_no_wrap(n.to_string(), label_font.clone(), th.faint())
+                                    .size()
+                                    .x
+                                    + KV_NOTE_GAP
+                            })
+                            .unwrap_or(0.0);
+                        let principal = truncate_right_text(
+                            p,
+                            principal,
+                            &value_font,
+                            th.foreground,
+                            (inner - nota_w).max(20.0),
+                        );
+                        let mut job = LayoutJob::default();
+                        job.append(
+                            &principal,
+                            0.0,
+                            TextFormat {
+                                font_id: value_font.clone(),
+                                color: th.foreground,
+                                ..Default::default()
+                            },
+                        );
+                        if let Some(n) = nota {
+                            job.append(
+                                n,
+                                KV_NOTE_GAP,
+                                TextFormat {
+                                    font_id: label_font.clone(),
+                                    color: th.faint(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        ctx.fonts_mut(|f| f.layout_job(job))
+                    };
                     cells.push((kg, vg));
                 }
                 let row_h = cells
                     .chunks(cols)
                     .map(|row| {
                         row.iter()
-                            .map(|(k, v)| 2.0 * KV_PAD + k.size().y + 2.0 + v.size().y)
+                            .map(|(k, v)| 2.0 * KV_PAD + k.size().y + KV_LABEL_GAP + v.size().y)
                             .fold(0.0, f32::max)
                     })
                     .collect();
@@ -965,40 +1210,79 @@ fn layout_structured(
                 });
             }
             Segment::Items(items) => {
+                let item_font = FontId::new(font.size * 1.15, font.family.clone());
                 let items = items
                     .iter()
                     .map(|it| {
-                        (
-                            it.status,
-                            wrapped_galley(ctx, &it.text, font, th.foreground, w - ITEM_ICON_W),
-                        )
+                        let mut job = LayoutJob::default();
+                        job.wrap.max_width = w - ITEM_ICON_W;
+                        job.wrap.break_anywhere = true;
+                        for (trozo, color) in item_runs(&it.text, th) {
+                            job.append(
+                                &trozo,
+                                0.0,
+                                TextFormat {
+                                    font_id: item_font.clone(),
+                                    color,
+                                    line_height: Some(ITEM_PITCH),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        (it.status, ctx.fonts_mut(|f| f.layout_job(job)))
                     })
                     .collect();
                 out.push(Laid::Items(items));
             }
             Segment::Warning { title, detail } => {
-                let iw = w - 2.0 * WARN_PAD;
+                let icon = ctx.fonts_mut(|f| {
+                    f.layout_job(LayoutJob::simple_singleline(
+                        "▲ ".to_string(),
+                        font.clone(),
+                        th.warning(),
+                    ))
+                });
+                let iw = w - 2.0 * WARN_PAD - icon.size().x;
                 let mut job = LayoutJob::default();
                 job.wrap.max_width = iw;
                 job.wrap.break_anywhere = true;
-                let fmt = TextFormat {
-                    font_id: font.clone(),
-                    color: th.warning(),
-                    ..Default::default()
-                };
-                job.append(&format!("▲ {title}"), 0.0, fmt);
+                job.append(
+                    title,
+                    0.0,
+                    TextFormat {
+                        font_id: font.clone(),
+                        color: warn_title_color(th),
+                        ..Default::default()
+                    },
+                );
                 let title_g = ctx.fonts_mut(|f| f.layout_job(job));
                 let detail_g = if detail.is_empty() {
                     None
                 } else {
                     let txt: Vec<&str> = detail.iter().map(|d| d.trim()).collect();
-                    Some(wrapped_galley(ctx, &txt.join("\n"), small, th.muted(), iw))
+                    let mut job = LayoutJob::default();
+                    job.wrap.max_width = iw;
+                    job.wrap.break_anywhere = true;
+                    job.append(
+                        &txt.join("\n"),
+                        0.0,
+                        TextFormat {
+                            font_id: font.clone(),
+                            color: warn_detail_color(th),
+                            line_height: Some(WARN_PITCH),
+                            ..Default::default()
+                        },
+                    );
+                    Some(ctx.fonts_mut(|f| f.layout_job(job)))
                 };
                 out.push(Laid::Warning {
+                    icon,
                     title: title_g,
                     detail: detail_g,
+                    flush: false,
                 });
             }
+            Segment::Hint { .. } => {}
             Segment::Text(range) => {
                 let end = range.end.min(lines.len());
                 let mut a = range.start.min(end);
@@ -1018,6 +1302,9 @@ fn layout_structured(
                 out.push(Laid::Text { galley, box_chars });
             }
         }
+    }
+    if let Some(Laid::Warning { flush, .. }) = out.last_mut() {
+        *flush = true;
     }
     out
 }
@@ -1049,21 +1336,10 @@ fn paint_box_chars(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, box
     }
 }
 
-/// Arco giratorio para los ítems en curso.
-fn paint_spinner(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32, time: f64) {
-    let start = (time * 6.0) as f32;
-    let n = 14;
-    let pts: Vec<egui::Pos2> = (0..=n)
-        .map(|i| {
-            let a = start + (i as f32 / n as f32) * std::f32::consts::PI * 1.5;
-            center + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
-}
-
-/// Dibuja los segmentos ya medidos desde `origin` con ancho `w`. Devuelve
-/// `true` si se hizo clic en un trozo de texto (para seleccionar el bloque).
+/// Dibuja los segmentos ya medidos desde `origin` con ancho `w`. `card` es la
+/// tarjeta completa: los separadores van de borde a borde y el aviso final
+/// llega a sangre hasta su base. Devuelve `true` si se hizo clic en un trozo
+/// de texto (para seleccionar el bloque).
 #[allow(clippy::too_many_arguments)]
 fn paint_structured(
     ui: &mut egui::Ui,
@@ -1072,6 +1348,7 @@ fn paint_structured(
     laid: &[Laid],
     origin: egui::Pos2,
     w: f32,
+    card: Rect,
     running: bool,
 ) -> bool {
     let mut clicked = false;
@@ -1082,8 +1359,17 @@ fn paint_structured(
         let h = seg.height();
         let p = ui.painter().clone();
         match seg {
-            Laid::Section(g) => {
-                p.galley(pos2(x, y), g.clone(), th.muted());
+            Laid::Section { galley, separator } => {
+                let mut ty = y + CARD_SEP_GAP;
+                if *separator {
+                    p.hline(
+                        egui::Rangef::new(card.left() + 1.0, card.right() - 1.0),
+                        y + CARD_SEP_GAP + 0.5,
+                        Stroke::new(1.0, card_rule(th)),
+                    );
+                    ty += 1.0 + SECTION_RULE_GAP;
+                }
+                p.galley(pos2(x, ty), galley.clone(), th.muted());
             }
             Laid::Grid {
                 cells,
@@ -1099,13 +1385,13 @@ fn paint_structured(
                         p.rect(
                             r,
                             KV_RADIUS,
-                            th.surface2(),
-                            Stroke::new(1.0, th.border()),
+                            kv_fill(th),
+                            Stroke::new(1.0, kv_border(th)),
                             StrokeKind::Inside,
                         );
                         p.galley(pos2(cx + KV_PAD, ry + KV_PAD), k.clone(), th.muted());
                         p.galley(
-                            pos2(cx + KV_PAD, ry + KV_PAD + k.size().y + 2.0),
+                            pos2(cx + KV_PAD, ry + KV_PAD + k.size().y + KV_LABEL_GAP),
                             v.clone(),
                             th.foreground,
                         );
@@ -1114,43 +1400,82 @@ fn paint_structured(
                 }
             }
             Laid::Items(items) => {
+                let icon_font = FontId::new(font.size * 1.15, font.family.clone());
                 let mut iy = y;
                 for (status, g) in items {
-                    match status {
-                        ItemStatus::Ok => {
-                            p.text(pos2(x, iy), Align2::LEFT_TOP, "✓", font.clone(), th.success());
-                        }
-                        ItemStatus::Fail => {
-                            p.text(pos2(x, iy), Align2::LEFT_TOP, "✗", font.clone(), th.error());
-                        }
+                    let cy = iy + g.pos_from_cursor(CCursor::new(0)).center().y;
+                    let (icono, color) = match status {
+                        ItemStatus::Ok => ("✓", th.success()),
+                        ItemStatus::Fail => ("✗", th.error()),
                         ItemStatus::Progress if running => {
-                            let r = font.size * 0.3;
-                            let cy = iy + g.pos_from_cursor(CCursor::new(0)).center().y;
-                            paint_spinner(&p, pos2(x + r + 1.0, cy), r, th.warning(), time);
                             ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(80));
+                                .request_repaint_after(std::time::Duration::from_millis(50));
+                            ("◌", th.accent.gamma_multiply(pulse_alpha(time)))
                         }
-                        ItemStatus::Progress => {
-                            p.text(pos2(x, iy), Align2::LEFT_TOP, "◐", font.clone(), th.warning());
-                        }
-                    }
+                        ItemStatus::Progress => ("◌", th.faint()),
+                    };
+                    p.text(
+                        pos2(x, cy),
+                        Align2::LEFT_CENTER,
+                        icono,
+                        icon_font.clone(),
+                        color,
+                    );
                     p.galley(pos2(x + ITEM_ICON_W, iy), g.clone(), th.foreground);
-                    iy += g.size().y + ITEM_GAP;
+                    iy += g.size().y;
                 }
             }
-            Laid::Warning { title, detail } => {
-                let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-                p.rect(
-                    r,
-                    KV_RADIUS,
-                    warn_bg(th),
-                    Stroke::new(1.0, mix(th.background, th.warning(), 0.35)),
-                    StrokeKind::Inside,
+            Laid::Warning {
+                icon,
+                title,
+                detail,
+                flush,
+            } => {
+                let base_x = if *flush {
+                    x
+                } else {
+                    let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                    p.rect(
+                        r,
+                        KV_RADIUS,
+                        warn_bg(th),
+                        Stroke::new(1.0, warn_line(th)),
+                        StrokeKind::Inside,
+                    );
+                    x + WARN_PAD
+                };
+                if *flush {
+                    let r = Rect::from_min_max(
+                        pos2(card.left() + 1.0, y),
+                        pos2(card.right() - 1.0, card.bottom() - 1.0),
+                    );
+                    let radio = (CARD_RADIUS - 1.0) as u8;
+                    p.rect_filled(
+                        r,
+                        egui::CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: radio,
+                            se: radio,
+                        },
+                        warn_bg(th),
+                    );
+                    p.hline(
+                        egui::Rangef::new(r.left(), r.right()),
+                        y + 0.5,
+                        Stroke::new(1.0, warn_line(th)),
+                    );
+                }
+                let indent = icon.size().x;
+                p.galley(pos2(base_x, y + WARN_PAD), icon.clone(), th.warning());
+                p.galley(
+                    pos2(base_x + indent, y + WARN_PAD),
+                    title.clone(),
+                    warn_title_color(th),
                 );
-                p.galley(pos2(x + WARN_PAD, y + WARN_PAD), title.clone(), th.warning());
                 if let Some(d) = detail {
                     p.galley(
-                        pos2(x + WARN_PAD, y + WARN_PAD + title.size().y + 4.0),
+                        pos2(base_x + indent, y + WARN_PAD + title.size().y + 4.0),
                         d.clone(),
                         warn_detail_color(th),
                     );
@@ -1169,6 +1494,80 @@ fn paint_structured(
         y += h + laid_gap_after(seg);
     }
     clicked
+}
+
+/// Pie de sugerencia fuera de la tarjeta: borde discontinuo, el texto con sus
+/// versiones coloreadas a la izquierda y el comando sugerido a la derecha. Al
+/// hacer clic en el comando se escribe en la línea de comandos sin ejecutarlo.
+#[allow(clippy::too_many_arguments)]
+fn paint_hint(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    font: &FontId,
+    id: Id,
+    caja: Rect,
+    text: &str,
+    command: Option<&str>,
+    events: &mut Vec<BlockEvent>,
+) {
+    const PAD: f32 = 12.0;
+    let p = ui.painter().clone();
+    let borde = Stroke::new(1.0, mix(th.background, th.foreground, 0.15));
+    let r = caja.shrink(0.5);
+    let camino = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    p.extend(egui::Shape::dashed_line(&camino, borde, 4.0, 3.0));
+    let cy = caja.center().y;
+    let mut texto_right = caja.right() - PAD;
+    if let Some(cmd) = command {
+        let g = p.layout_no_wrap(cmd.to_string(), font.clone(), th.warning());
+        let x0 = caja.right() - PAD - g.size().x;
+        let area = Rect::from_min_max(
+            pos2(x0 - 4.0, caja.top()),
+            pos2(caja.right() - PAD + 4.0, caja.bottom()),
+        );
+        let resp = ui.interact(area, id.with("hint_cmd"), Sense::click());
+        let top = cy - g.size().y / 2.0;
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            p.hline(
+                egui::Rangef::new(x0, x0 + g.size().x),
+                top + g.size().y,
+                Stroke::new(1.0, th.warning()),
+            );
+        }
+        p.galley(pos2(x0, top), g, th.warning());
+        if resp.clicked() {
+            events.push(BlockEvent::EscribirEntrada(cmd.to_string()));
+        }
+        texto_right = x0 - 16.0;
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = (texto_right - caja.left() - PAD).max(20.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    for (trozo, color) in hint_runs(text, th) {
+        job.append(
+            &trozo,
+            0.0,
+            TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    p.galley(
+        pos2(caja.left() + PAD, cy - galley.size().y / 2.0),
+        galley,
+        th.muted(),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1195,7 +1594,8 @@ fn draw_block(
     let ctx = ui.ctx().clone();
     let running = live.is_some();
     let failed = block.failed();
-    let status = block_status(block, live, timestamps, th);
+    let collapsed = is_collapsed(block, live);
+    let status = block_status(block, live, timestamps || (!collapsed && !failed), th);
     if running {
         // El punto que late necesita cuadros aunque el ratón esté quieto.
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1233,7 +1633,6 @@ fn draw_block(
         + crate::term::display_skip(out_buf.trimmed_lines().len());
 
     let inner_w = card_inner_width(width);
-    let collapsed = is_collapsed(block, live);
     // ¿Hay estructura? Sólo entonces aparece el botón de la cabecera.
     let segs = block
         .cache
@@ -1241,6 +1640,15 @@ fn draw_block(
         .map(|c| c.segments.clone())
         .unwrap_or_default();
     let has_struct = !collapsed && !out_empty && is_structured(&segs);
+    let hint: Option<(String, Option<String>)> = if has_struct && !block.raw_view {
+        segs.iter().rev().find_map(|s| match s {
+            Segment::Hint { text, command } => Some((text.clone(), command.clone())),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let hint_h = if hint.is_some() { HINT_GAP + HINT_H } else { 0.0 };
     let toggle_label = if block.raw_view {
         "Vista estructurada"
     } else {
@@ -1269,7 +1677,6 @@ fn draw_block(
             ui.painter(),
             th,
             font,
-            small,
             &segs,
             &out_buf.trimmed_lines()[crate::term::display_skip(out_buf.trimmed_lines().len())..],
             inner_w,
@@ -1284,10 +1691,12 @@ fn draw_block(
         .as_ref()
         .map(|l| laid_total_height(l))
         .unwrap_or_else(|| out_g.size().y);
-    let row_h = (font.size * 1.4).max(small.size + 4.0);
+    let banner_a_sangre = laid
+        .as_ref()
+        .map(|l| matches!(l.last(), Some(Laid::Warning { flush: true, .. })))
+        .unwrap_or(false);
     let h = if collapsed {
-        // Fila compacta: una linea de texto y 8 px de alto.
-        row_h + 8.0
+        COLLAPSED_H
     } else {
         let mut h = CARD_PAD_Y + header.height();
         if dropped > 0 {
@@ -1296,14 +1705,14 @@ fn draw_block(
         if !out_empty {
             h += CARD_SEP_GAP * 2.0 + 1.0 + out_h;
         }
-        h + CARD_PAD_Y
+        h + if banner_a_sangre { 0.0 } else { CARD_PAD_Y }
     };
     let mut toggled = false;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, h + hint_h), Sense::hover());
     // La tarjeta deja 8 px a cada lado dentro del ancho disponible.
     let card = Rect::from_min_max(
         pos2(rect.left() + CARD_MARGIN_X, rect.top()),
-        pos2(rect.right() - CARD_MARGIN_X, rect.bottom()),
+        pos2(rect.right() - CARD_MARGIN_X, rect.top() + h),
     );
     let id = Id::new(("block", ui.id(), index));
     let resp = ui.interact(card, id, Sense::click());
@@ -1313,49 +1722,48 @@ fn draw_block(
             let p = ui.painter();
             let (fill, stroke) =
                 card_style(th, selected, resp.hovered() && !running, failed, highlighted);
-            p.rect(card, CARD_RADIUS, fill, stroke, StrokeKind::Inside);
             let left = card.left() + CARD_PAD_X;
             let right = card.right() - CARD_PAD_X;
             if collapsed {
-                // Fila compacta: ✓ comando … duración, todo en una línea.
-                let cy = card.center().y;
-                let mut x = left;
-                if let Some(c) = status.icon {
-                    p.text(
-                        pos2(x, cy),
-                        Align2::LEFT_CENTER,
-                        c.to_string(),
-                        small.clone(),
-                        status.icon_color,
-                    );
-                    x += small.size + 8.0;
+                // Pasado: fila plana sin fondo ni borde (salvo selección,
+                // búsqueda o puntero encima): ✓ comando … duración.
+                if selected || highlighted {
+                    p.rect(card, CARD_RADIUS, fill, stroke, StrokeKind::Inside);
+                } else if resp.hovered() {
+                    p.rect_filled(card, CARD_RADIUS, fill);
                 }
+                let cy = card.center().y;
+                let fila_right = card.right();
+                let mut x = card.left() + COLLAPSED_INDENT;
+                p.text(
+                    pos2(x, cy),
+                    Align2::LEFT_CENTER,
+                    "✓",
+                    font.clone(),
+                    mix(th.success(), th.background, 0.15),
+                );
+                x += font.size + 8.0;
                 let dur_w = p
-                    .layout_no_wrap(status.text.clone(), small.clone(), status.text_color)
+                    .layout_no_wrap(status.text.clone(), small.clone(), th.faint())
                     .size()
                     .x;
                 let cmd = truncate_right_text(
                     &p,
                     &block.command,
                     font,
-                    th.foreground,
-                    (right - dur_w - 12.0 - x).max(40.0),
+                    th.muted(),
+                    (fila_right - dur_w - 12.0 - x).max(40.0),
                 );
+                p.text(pos2(x, cy), Align2::LEFT_CENTER, cmd, font.clone(), th.muted());
                 p.text(
-                    pos2(x, cy),
-                    Align2::LEFT_CENTER,
-                    cmd,
-                    font.clone(),
-                    th.foreground,
-                );
-                p.text(
-                    pos2(right, cy),
+                    pos2(fila_right, cy),
                     Align2::RIGHT_CENTER,
                     status.text,
                     small.clone(),
-                    status.text_color,
+                    th.faint(),
                 );
         } else {
+            p.rect(card, CARD_RADIUS, fill, stroke, StrokeKind::Inside);
             let mut y = card.top() + CARD_PAD_Y;
             // Fila 1: `~/ruta · rama` a la izquierda, estado a la derecha.
             p.galley(pos2(left, y), header.row1.clone(), th.foreground);
@@ -1432,9 +1840,9 @@ fn draw_block(
                     toggled = true;
                 }
             }
-            // Fila 2: `> comando`, con el comando bajo el prompt.
-            let row2 = y + header.row1.size().y;
-            p.galley(pos2(left, row2), header.prompt.clone(), th.foreground);
+            // Fila 2: `❯ comando`, con el comando bajo el prompt.
+            let row2 = y + header.row1.size().y + HEADER_ROW_GAP;
+            p.galley(pos2(left, row2), header.prompt.clone(), th.accent);
             p.galley(
                 pos2(left, row2) + header.command_offset,
                 header.command.clone(),
@@ -1453,17 +1861,26 @@ fn draw_block(
                 y += small.size + 3.0;
             }
             if !out_empty {
-                // Línea sutil entre la cabecera y la salida, con 10 px de aire.
+                // Separador de borde a borde entre la cabecera y la salida,
+                // con 10 px de aire a cada lado.
                 y += CARD_SEP_GAP;
                 p.hline(
-                    egui::Rangef::new(left, right),
-                    y,
-                    Stroke::new(1.0, th.border()),
+                    egui::Rangef::new(card.left() + 1.0, card.right() - 1.0),
+                    y + 0.5,
+                    Stroke::new(1.0, card_rule(th)),
                 );
                 y += CARD_SEP_GAP + 1.0;
                 if let Some(laid) = &laid {
-                    if paint_structured(ui, th, font, laid, pos2(left, y), right - left, running)
-                        && !toggled
+                    if paint_structured(
+                        ui,
+                        th,
+                        font,
+                        laid,
+                        pos2(left, y),
+                        right - left,
+                        card,
+                        running,
+                    ) && !toggled
                     {
                         events.push(BlockEvent::Select(index));
                     }
@@ -1543,6 +1960,15 @@ fn draw_block(
         }
 
         }
+    if let Some((texto, comando)) = &hint {
+        if ui.is_rect_visible(rect) {
+            let caja = Rect::from_min_size(
+                pos2(card.left(), card.bottom() + HINT_GAP),
+                vec2(card.width(), HINT_H),
+            );
+            paint_hint(ui, th, small, id, caja, texto, comando.as_deref(), events);
+        }
+    }
     if toggled {
         // El clic del botón no selecciona el bloque.
         block.raw_view = !block.raw_view;
@@ -2879,6 +3305,11 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     app.focus_input = true;
                     app.cursor_to_end = true;
                 }
+            }
+            BlockEvent::EscribirEntrada(texto) => {
+                pane.input = texto;
+                app.focus_input = true;
+                app.cursor_to_end = true;
             }
             BlockEvent::Rerun(i) => {
                 if let Some(cmd) = pane.blocks.get(i).map(|b| b.command.clone()) {
@@ -4283,16 +4714,63 @@ mod tests {
 
     #[test]
     fn kv_columnas_segun_ancho() {
-        // floor((ancho + 8) / (150 + 8)), mínimo 1.
+        // floor((ancho + 8) / (160 + 8)), mínimo 1.
         assert_eq!(kv_columns(100.0, 9), 1);
-        assert_eq!(kv_columns(150.0, 9), 1);
-        assert_eq!(kv_columns(307.0, 9), 1);
-        assert_eq!(kv_columns(308.0, 9), 2);
-        assert_eq!(kv_columns(470.0, 9), 3);
-        assert_eq!(kv_columns(790.0, 9), 5);
+        assert_eq!(kv_columns(160.0, 9), 1);
+        assert_eq!(kv_columns(327.0, 9), 1);
+        assert_eq!(kv_columns(328.0, 9), 2);
+        assert_eq!(kv_columns(496.0, 9), 3);
+        assert_eq!(kv_columns(740.0, 9), 4);
+        assert_eq!(kv_columns(790.0, 9), 4);
         // Acotadas a la cantidad de ítems.
         assert_eq!(kv_columns(790.0, 3), 3);
         assert_eq!(kv_columns(790.0, 0), 1);
+    }
+
+    #[test]
+    fn valor_vacio_y_nota_de_las_tarjetas_clave_valor() {
+        for v in ["", " ", "-", "—", "\"\"", "null"] {
+            assert!(kv_value_is_empty(v), "{v:?}");
+        }
+        assert!(!kv_value_is_empty("0"));
+        assert_eq!(kv_split_note("2 (por defecto)"), ("2", Some("por defecto")));
+        assert_eq!(kv_split_note("main"), ("main", None));
+        assert_eq!(kv_split_note("(solo nota)"), ("(solo nota)", None));
+    }
+
+    #[test]
+    fn items_colorean_rutas_flechas_y_deltas() {
+        let th = crate::theme::by_name("Dark");
+        let runs = item_runs("src/main.rs → listo (3 archivos) +12 -3", &th);
+        let color_de = |texto: &str| {
+            runs.iter()
+                .find(|(t, _)| t.contains(texto))
+                .map(|(_, c)| *c)
+                .unwrap()
+        };
+        assert_eq!(color_de("src/main.rs"), th.foreground);
+        assert_eq!(color_de("→"), th.faint());
+        assert_eq!(color_de("(3 archivos)"), th.faint());
+        assert_eq!(color_de("+12"), th.success());
+        assert_eq!(color_de("-3"), th.error());
+        let texto: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texto, "src/main.rs → listo (3 archivos) +12 -3");
+        assert!(token_is_path("Cargo.toml"));
+        assert!(token_is_path("./x"));
+        assert!(!token_is_path("2.0s"));
+        assert!(!token_is_path("listo"));
+    }
+
+    #[test]
+    fn pie_de_sugerencia_colorea_versiones() {
+        let th = crate::theme::by_name("Dark");
+        let runs = hint_runs("pnpm 11.20.0 → 12.26.0 disponible", &th);
+        let color_de = |texto: &str| runs.iter().find(|(t, _)| t == texto).map(|(_, c)| *c).unwrap();
+        assert_eq!(color_de("pnpm"), th.muted());
+        assert_eq!(color_de("11.20.0"), th.ansi[5]);
+        assert_eq!(color_de("→"), th.faint());
+        assert_eq!(color_de("12.26.0"), th.success());
+        assert_eq!(color_de("disponible"), th.muted());
     }
 
     #[test]
