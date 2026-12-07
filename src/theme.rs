@@ -332,6 +332,10 @@ impl Theme {
     pub fn success(&self) -> Color32 {
         self.ansi[2]
     }
+    /// Ámbar/amarillo del tema: rutas de la tarjeta y avisos «en curso».
+    pub fn warning(&self) -> Color32 {
+        self.ansi[3]
+    }
     pub fn selected_block(&self) -> Color32 {
         mix(self.background, self.accent, 0.12)
     }

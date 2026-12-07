@@ -17,15 +17,33 @@ use crate::context;
 use crate::icons;
 use crate::model::{Block, GalleyCache, PaneId};
 use crate::mouse::{MouseMode, MouseState, encode_button, motion_bytes, wheel_bytes};
-use crate::term::{OutputBuffer, Style};
+use crate::term::{Cell, OutputBuffer, Style};
 use crate::theme::{Theme, ensure_contrast, mix};
 use crate::widgets::{self, Sep};
 
 const PAD_X: f32 = 20.0;
 /// Separación entre el último renglón del programa en curso y la statusline.
 const RUNNING_BOTTOM_GAP: f32 = 6.0;
-/// Separación entre encabezado y salida, y entre bloques (una regla fina).
-const BLOCK_GAP: f32 = 4.0;
+/// Margen lateral de la tarjeta dentro del área de texto.
+const CARD_MARGIN_X: f32 = 8.0;
+/// Radio de las esquinas de la tarjeta.
+const CARD_RADIUS: f32 = 10.0;
+/// Padding horizontal del contenido dentro de la tarjeta.
+const CARD_PAD_X: f32 = 14.0;
+/// Padding vertical de la tarjeta.
+const CARD_PAD_Y: f32 = 12.0;
+/// Borde izquierdo del texto dentro de la tarjeta (margen + padding).
+const CARD_TEXT_X: f32 = CARD_MARGIN_X + CARD_PAD_X;
+/// Separación entre tarjetas.
+const CARD_GAP: f32 = 8.0;
+/// Separación entre tarjetas colapsadas seguidas (quedan como una lista).
+const CARD_GAP_MIN: f32 = 4.0;
+/// Aire a cada lado de la línea que separa la cabecera de la salida.
+const CARD_SEP_GAP: f32 = 10.0;
+/// Radio del punto que late en un bloque en curso.
+const DOT_R: f32 = 3.5;
+/// Hueco entre el icono/punto y el texto de estado.
+const STATUS_GAP: f32 = 4.0;
 /// Aire simétrico entre la regla superior y el editor de una línea, y entre
 /// el editor y la statusline. El mismo valor a ambos lados deja el centro del
 /// texto exactamente a mitad de camino entre las dos reglas.
@@ -41,40 +59,178 @@ const STATUS_ICON_GAP: f32 = 6.0;
 const GRID_PAD_X: f32 = 8.0;
 const GRID_PAD_Y: f32 = 6.0;
 
-fn block_pad_y(compact: bool) -> f32 {
-    if compact { 5.0 } else { 11.0 }
-}
-
 /// Alto de la statusline: una línea y media de celda, como en lualine.
 fn statusline_h(cell: Vec2) -> f32 {
     (cell.y * 1.5).round().max(20.0)
 }
 
-/// Hora/duración del encabezado de un bloque (a la derecha, en `faint`).
-fn block_info_text(block: &Block, live: Option<&OutputBuffer>) -> String {
-    match (live.is_some(), block.finished) {
-        (true, _) => {
-            let secs = (chrono::Local::now() - block.started).num_milliseconds() as f64 / 1000.0;
-            format!("En ejecución · {}", fmt_duration(secs))
-        }
-        (false, Some(f)) => {
-            let secs = (f - block.started).num_milliseconds() as f64 / 1000.0;
-            format!(
-                "{}  ({})",
-                block.started.format("%H:%M:%S"),
-                fmt_duration(secs)
-            )
-        }
-        (false, None) => block.started.format("%H:%M:%S").to_string(),
+/// Estado de un bloque para la parte derecha de la primera fila de la
+/// tarjeta: icono (●/✓/✗), texto y color de cada pieza.
+struct BlockStatus {
+    icon: Option<char>,
+    icon_color: Color32,
+    /// Punto que late mientras el bloque está en curso.
+    pulse: bool,
+    text: String,
+    text_color: Color32,
+}
+
+/// Duración del bloque en segundos, o `None` si todavía no se sabe.
+fn block_secs(block: &Block, live: Option<&OutputBuffer>) -> Option<f64> {
+    if live.is_some() {
+        Some((chrono::Local::now() - block.started).num_milliseconds() as f64 / 1000.0)
+    } else {
+        block.finished
+            .map(|f| (f - block.started).num_milliseconds() as f64 / 1000.0)
     }
 }
 
-/// Ancho de contenido del encabezado: todo el panel menos `PAD_X` a cada lado.
-/// La metadata de la derecha NO lo reduce: sólo convive con la PRIMERA línea
-/// del comando; las continuaciones usan este ancho completo. La salida, aparte,
-/// se envuelve al ancho real del pty (ver `output_wrap`).
-fn header_content_width(width: f32) -> f32 {
-    (width - PAD_X * 2.0).max(80.0)
+/// Icono y texto del estado del bloque (a la derecha de `~/ruta · rama`):
+/// en curso un punto ámbar que late con «en curso · 33.7s»; terminado con
+/// éxito «✓» y la duración; fallido «✗ salida N · 1.2s» en rojo. Con los
+/// timestamps activos la hora va antes, en el mismo color tenue.
+fn block_status(
+    block: &Block,
+    live: Option<&OutputBuffer>,
+    timestamps: bool,
+    th: &Theme,
+) -> BlockStatus {
+    let failed = block.failed();
+    let hour = block.started.format("%H:%M:%S").to_string();
+    if live.is_some() {
+        let secs = block_secs(block, live).unwrap_or(0.0);
+        return BlockStatus {
+            icon: Some('●'),
+            icon_color: th.warning(),
+            pulse: true,
+            text: format!("en curso · {}", fmt_duration(secs)),
+            text_color: th.muted(),
+        };
+    }
+    let secs = block_secs(block, live);
+    let mut text = match secs {
+        Some(s) if failed => {
+            format!("salida {} · {}", block.exit_code.unwrap_or(1), fmt_duration(s))
+        }
+        Some(s) => fmt_duration(s),
+        // Ni en curso ni terminado: sólo la hora de arranque.
+        None => {
+            return BlockStatus {
+                icon: None,
+                icon_color: th.faint(),
+                pulse: false,
+                text: hour,
+                text_color: th.faint(),
+            }
+        }
+    };
+    if timestamps && !text.is_empty() {
+        text = format!("{hour}  {text}");
+    }
+    let (icon, icon_color, text_color) = if failed {
+        (Some('✗'), th.error(), th.error())
+    } else {
+        (Some('✓'), th.success(), th.faint())
+    };
+    BlockStatus {
+        icon,
+        icon_color,
+        pulse: false,
+        text,
+        text_color,
+    }
+}
+
+/// Ancho de contenido de la tarjeta: el panel menos el margen y el padding de
+/// la tarjeta a cada lado. Debe coincidir con las columnas del pty para que la
+/// salida no se envuelva antes ni después que la tarjeta.
+fn card_inner_width(width: f32) -> f32 {
+    (width - CARD_TEXT_X * 2.0).max(80.0)
+}
+
+/// Cantidad de ancho reservado a la derecha de la primera fila (estado +
+/// icono + punto que late) para que la ruta no lo pise.
+fn status_reserve(p: &egui::Painter, small: &FontId, status: &BlockStatus) -> f32 {
+    let text_w = p
+        .layout_no_wrap(status.text.clone(), small.clone(), status.text_color)
+        .size()
+        .x;
+    let icon_w = status
+        .icon
+        .map(|c| {
+            p.layout_no_wrap(c.to_string(), small.clone(), status.icon_color)
+                .size()
+                .x
+        })
+        .unwrap_or(0.0)
+        + if status.icon.is_some() { STATUS_GAP } else { 0.0 };
+    let dot_w = if status.pulse { DOT_R * 2.0 + STATUS_GAP } else { 0.0 };
+    text_w + icon_w + dot_w
+}
+
+/// Fila compacta de un bloque terminado con éxito y sin salida: la tarjeta
+/// entera cabe en una línea.
+fn is_collapsed(block: &Block, live: Option<&OutputBuffer>) -> bool {
+    live.is_none() && block.finished.is_some() && !block.failed() && block.output.is_empty()
+}
+
+/// Separación entre dos tarjetas: sólo 4 px si las dos son filas compactas
+/// seguidas, así las que no tienen salida se leen como una lista.
+fn card_gap(prev: bool, next: bool) -> f32 {
+    if prev && next {
+        CARD_GAP_MIN
+    } else {
+        CARD_GAP
+    }
+}
+
+/// Relleno y borde de la tarjeta: seleccionada o marcada por la búsqueda
+/// lleva borde del acento; fallida, borde rojizo; bajo el puntero, fondo
+/// levemente más claro.
+fn card_style(
+    th: &Theme,
+    selected: bool,
+    hovered: bool,
+    failed: bool,
+    highlighted: bool,
+) -> (Color32, Stroke) {
+    let fill = if selected {
+        mix(th.surface(), th.accent, 0.08)
+    } else if hovered {
+        mix(th.surface(), th.foreground, 0.03)
+    } else {
+        th.surface()
+    };
+    let stroke = if selected || highlighted {
+        Stroke::new(1.5, th.accent)
+    } else if failed {
+        Stroke::new(1.0, mix(th.border(), th.error(), 0.6))
+    } else {
+        Stroke::new(1.0, th.border())
+    };
+    (fill, stroke)
+}
+
+/// Opacidad del punto que late: `sin(t*4)` llevado a 0.4..1.0.
+fn pulse_alpha(t: f64) -> f32 {
+    (0.7 + 0.3 * (t * 4.0).sin()) as f32
+}
+
+/// Alto de la cabecera de un bloque en curso (ruta · rama + comando), sin el
+/// padding de la tarjeta. Lo usa `show_pane` para dejarle filas al pty.
+fn running_header_h(
+    p: &egui::Painter,
+    ctx: &egui::Context,
+    th: &Theme,
+    font: &FontId,
+    small: &FontId,
+    block: &Block,
+    width: f32,
+) -> f32 {
+    let inner_w = card_inner_width(width);
+    let status = block_status(block, None, false, th);
+    let reserve = status_reserve(p, small, &status);
+    card_header(ctx, p, th, font, small, block, inner_w, reserve).height()
 }
 
 /// Ancho de envolvimiento de la salida: exactamente las columnas del pty por
@@ -182,19 +338,99 @@ fn split_command_lines<F: Fn(&str) -> f32>(
     lines
 }
 
-fn command_fits_inline<F: Fn(&str) -> f32>(text: &str, width: F, available_w: f32) -> bool {
-    !text.contains('\n') && width(text) <= available_w
-}
-
-struct BlockHeader {
-    prefix: Arc<egui::Galley>,
+/// Cabecera de la tarjeta en dos filas: `~/ruta · rama` arriba (la ruta en
+/// ámbar, la rama en gris) y `> comando` debajo. El comando va desplazado el
+/// ancho del prompt, así sus continuaciones caen justo debajo de él.
+struct CardHeader {
+    row1: Arc<egui::Galley>,
+    prompt: Arc<egui::Galley>,
     command: Arc<egui::Galley>,
     command_offset: egui::Vec2,
 }
 
-impl BlockHeader {
+impl CardHeader {
     fn height(&self) -> f32 {
-        self.prefix.size().y.max(self.command_offset.y + self.command.size().y)
+        self.row1.size().y + self.command.size().y
+    }
+}
+
+fn card_header(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    small: &FontId,
+    block: &Block,
+    inner_w: f32,
+    right_reserve: f32,
+) -> CardHeader {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = inner_w;
+    let path_max = (inner_w - right_reserve).max(60.0);
+    let path = widgets::truncate_left(
+        p,
+        &short_path(&block.cwd),
+        font.clone(),
+        th.warning(),
+        path_max,
+    );
+    job.append(
+        &path,
+        0.0,
+        TextFormat {
+            font_id: font.clone(),
+            color: th.warning(),
+            ..Default::default()
+        },
+    );
+    if !block.git_branch.is_empty() {
+        let branch = truncate_right_text(
+            p,
+            &block.git_branch,
+            small,
+            th.muted(),
+            (inner_w * 0.4).min(small.size * 22.0),
+        );
+        job.append(
+            " · ",
+            0.0,
+            TextFormat {
+                font_id: small.clone(),
+                color: th.faint(),
+                ..Default::default()
+            },
+        );
+        job.append(
+            &branch,
+            0.0,
+            TextFormat {
+                font_id: small.clone(),
+                color: th.muted(),
+                ..Default::default()
+            },
+        );
+    }
+    let row1 = ctx.fonts_mut(|f| f.layout_job(job));
+    let prompt = ctx
+        .fonts_mut(|f| f.layout_job(LayoutJob::simple_singleline("> ".to_string(), font.clone(), th.faint())));
+    let lead = prompt.size().x;
+    let avail = (inner_w - lead).max(48.0);
+    let command = ctx.fonts_mut(|f| {
+        f.layout_job(command_job(
+            p,
+            &block.command,
+            font,
+            th.foreground,
+            avail,
+            avail,
+        ))
+    });
+    let row1_h = row1.size().y;
+    CardHeader {
+        row1,
+        prompt,
+        command,
+        command_offset: vec2(lead, row1_h),
     }
 }
 
@@ -229,119 +465,6 @@ fn command_job(
         }
     }
     job
-}
-
-/// Encabezado en dos galleys: prefijo (` ~/ruta (git:rama)  `) y comando.
-/// El comando se pinta desplazado exactamente el ancho del prefijo, de modo
-/// que sus líneas de continuación quedan con sangría colgante alineada con el
-/// inicio del comando (no a la izquierda del prompt). `info`/`extra_right`
-/// sólo restan ancho a la PRIMERA línea del comando.
-fn block_header_galleys(
-    ctx: &egui::Context,
-    p: &egui::Painter,
-    th: &Theme,
-    font: &FontId,
-    small: &FontId,
-    block: &Block,
-    width: f32,
-    info: &str,
-    show_info: bool,
-    extra_right: f32,
-) -> BlockHeader {
-    let content_w = header_content_width(width);
-    let mut prefix = LayoutJob::default();
-    prefix.wrap.max_width = content_w;
-    prefix.append(
-        " ",
-        0.0,
-        TextFormat {
-            font_id: font.clone(),
-            color: th.muted(),
-            ..Default::default()
-        },
-    );
-    let path = short_path(&block.cwd);
-    let path = widgets::truncate_left(
-        p,
-        &path,
-        font.clone(),
-        th.ansi[5],
-        (content_w * 0.42).max(72.0),
-    );
-    prefix.append(
-        &path,
-        0.0,
-        TextFormat {
-            font_id: font.clone(),
-            color: th.ansi[5],
-            ..Default::default()
-        },
-    );
-    if !block.git_branch.is_empty() {
-        let branch =
-            truncate_right_text(p, &block.git_branch, small, th.ansi[2], small.size * 22.0);
-        prefix.append(
-            " git:(",
-            0.0,
-            TextFormat {
-                font_id: small.clone(),
-                color: th.muted(),
-                ..Default::default()
-            },
-        );
-        prefix.append(
-            &branch,
-            0.0,
-            TextFormat {
-                font_id: small.clone(),
-                color: th.ansi[2],
-                ..Default::default()
-            },
-        );
-        prefix.append(
-            ")",
-            0.0,
-            TextFormat {
-                font_id: small.clone(),
-                color: th.muted(),
-                ..Default::default()
-            },
-        );
-    }
-    prefix.append(
-        "  ",
-        0.0,
-        TextFormat {
-            font_id: font.clone(),
-            color: th.muted(),
-            ..Default::default()
-        },
-    );
-    let pg = ctx.fonts_mut(|f| f.layout_job(prefix));
-
-    let indent = pg.size().x;
-    let info_w = if show_info {
-        p.layout_no_wrap(info.to_string(), small.clone(), Color32::WHITE)
-            .size()
-            .x
-            + 8.0
-    } else {
-        0.0
-    };
-    let first_w = (content_w - indent - info_w - extra_right - 8.0).max(48.0);
-    let width_of = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), th.foreground).size().x;
-    if command_fits_inline(&block.command, width_of, first_w) {
-        let rest_w = (content_w - indent).max(48.0);
-        let job = command_job(p, &block.command, font, th.foreground, first_w, rest_w);
-        let command = ctx.fonts_mut(|f| f.layout_job(job));
-        return BlockHeader { prefix: pg, command, command_offset: vec2(indent, 0.0) };
-    }
-    let lead = width_of(" ");
-    let below_w = (content_w - lead).max(48.0);
-    let job = command_job(p, &block.command, font, th.foreground, below_w, below_w);
-    let command = ctx.fonts_mut(|f| f.layout_job(job));
-    let command_offset = vec2(lead, pg.size().y);
-    BlockHeader { prefix: pg, command, command_offset }
 }
 
 /// (filas, columnas) del pty para un área ya libre de statusline/editor.
@@ -673,60 +796,24 @@ fn draw_block(
     index: usize,
     selected: bool,
     highlighted: bool,
-    compact: bool,
     timestamps: bool,
     multi: bool,
     adapt: bool,
     min_contrast: f32,
     out_wrap: f32,
     line_h: f32,
-    divider: bool,
     editor_cmd: &str,
     events: &mut Vec<BlockEvent>,
 ) -> Rect {
     let width = ui.available_width();
-    let pad_y = block_pad_y(compact);
-    let show_info = timestamps || live.is_some();
-    let info = if show_info {
-        block_info_text(block, live)
-    } else {
-        String::new()
-    };
-    let failed = block.failed();
-    let exit_label = if failed && block.exit_code.is_some() {
-        format!("salida {}", block.exit_code.unwrap_or(0))
-    } else {
-        String::new()
-    };
-    let exit_w = if exit_label.is_empty() {
-        0.0
-    } else {
-        ui.painter()
-            .layout_no_wrap(exit_label.clone(), small.clone(), th.error())
-            .size()
-            .x
-            + 8.0
-    };
-    // El encabezado sí reserva sitio para la hora en su PRIMERA línea; la
-    // salida NO (usa todo el pty).
     let ctx = ui.ctx().clone();
-
-    // Winbar: ` ~/ruta (git:rama)  comando`, con sangría colgante para que las
-    // continuaciones del comando empiecen donde empieza el comando y usen todo
-    // el ancho del panel (la metadata sólo vive en la primera línea).
-    let header = block_header_galleys(
-        &ctx,
-        ui.painter(),
-        th,
-        font,
-        small,
-        block,
-        width,
-        &info,
-        show_info,
-        exit_w,
-    );
-    let header_h = header.height();
+    let running = live.is_some();
+    let failed = block.failed();
+    let status = block_status(block, live, timestamps, th);
+    if running {
+        // El punto que late necesita cuadros aunque el ratón esté quieto.
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
 
     let out_g = match live {
         Some(buf) => cached_galley(
@@ -759,100 +846,158 @@ fn draw_block(
     let dropped = out_buf.dropped_lines()
         + crate::term::display_skip(out_buf.trimmed_lines().len());
 
-    let gap = BLOCK_GAP;
-    let mut h = pad_y + header_h;
-    if !out_empty {
-        h += gap + out_g.size().y;
-    }
-    if dropped > 0 {
-        h += small.size + 6.0;
-    }
-    h += pad_y;
+    let inner_w = card_inner_width(width);
+    let reserve = {
+        let p = ui.painter();
+        status_reserve(&p, small, &status)
+    };
+    let header = card_header(&ctx, ui.painter(), th, font, small, block, inner_w, reserve);
+    let collapsed = is_collapsed(block, live);
+    let row_h = (font.size * 1.4).max(small.size + 4.0);
+    let h = if collapsed {
+        // Fila compacta: una linea de texto y 8 px de alto.
+        row_h + 8.0
+    } else {
+        let mut h = CARD_PAD_Y + header.height();
+        if dropped > 0 {
+            h += small.size + 3.0;
+        }
+        if !out_empty {
+            h += CARD_SEP_GAP * 2.0 + 1.0 + out_g.size().y;
+        }
+        h + CARD_PAD_Y
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    // La tarjeta deja 8 px a cada lado dentro del ancho disponible.
+    let card = Rect::from_min_max(
+        pos2(rect.left() + CARD_MARGIN_X, rect.top()),
+        pos2(rect.right() - CARD_MARGIN_X, rect.bottom()),
+    );
     let id = Id::new(("block", ui.id(), index));
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = ui.interact(card, id, Sense::click());
     let mut link_opened = false;
 
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        // Neovim: sin tarjetas. Fila seleccionada a todo el ancho (CursorLine),
-        // realce tenue si sólo está bajo el puntero.
-        if selected {
-            p.rect_filled(rect, 0.0, th.cursorline());
-        } else if resp.hovered() && live.is_none() {
-            p.rect_filled(rect, 0.0, th.hoverline());
-        }
-        if failed {
-            // Bloque fallido: barra de 2 px con 4 px de inset para que no se
-            // funda con el borde de la barra lateral / del panel.
-            let bar = Rect::from_min_size(rect.min + vec2(4.0, 0.0), vec2(2.0, rect.height()));
-            p.rect_filled(bar, 0.0, th.error());
-        }
-        if highlighted {
-            let bar = Rect::from_min_size(rect.min + vec2(4.0, 0.0), vec2(2.0, rect.height()));
-            p.rect_filled(bar, 0.0, th.accent);
-        }
-        let mut y = rect.top() + pad_y;
-        p.galley(
-            pos2(rect.left() + PAD_X, y),
-            header.prefix.clone(),
-            th.foreground,
-        );
-        p.galley(
-            pos2(rect.left() + PAD_X, y) + header.command_offset,
-            header.command.clone(),
-            th.foreground,
-        );
-        if show_info || !exit_label.is_empty() {
-            let right = rect.right() - PAD_X;
-            let info_col = if live.is_some() {
-                th.accent
-            } else {
-                th.faint()
-            };
-            let info_w = if show_info {
-                p.layout_no_wrap(info.clone(), small.clone(), info_col)
+            let p = ui.painter();
+            let (fill, stroke) =
+                card_style(th, selected, resp.hovered() && !running, failed, highlighted);
+            p.rect(card, CARD_RADIUS, fill, stroke, StrokeKind::Inside);
+            let left = card.left() + CARD_PAD_X;
+            let right = card.right() - CARD_PAD_X;
+            if collapsed {
+                // Fila compacta: ✓ comando … duración, todo en una línea.
+                let cy = card.center().y;
+                let mut x = left;
+                if let Some(c) = status.icon {
+                    p.text(
+                        pos2(x, cy),
+                        Align2::LEFT_CENTER,
+                        c.to_string(),
+                        small.clone(),
+                        status.icon_color,
+                    );
+                    x += small.size + 8.0;
+                }
+                let dur_w = p
+                    .layout_no_wrap(status.text.clone(), small.clone(), status.text_color)
                     .size()
-                    .x
-                    + 8.0
-            } else {
-                0.0
-            };
-            if !exit_label.is_empty() {
-                // "salida N" va en el encabezado, a la derecha, junto a la hora.
-                p.text(
-                    pos2(right - info_w, y),
-                    egui::Align2::RIGHT_TOP,
-                    exit_label,
-                    small.clone(),
-                    th.error(),
+                    .x;
+                let cmd = truncate_right_text(
+                    &p,
+                    &block.command,
+                    font,
+                    th.foreground,
+                    (right - dur_w - 12.0 - x).max(40.0),
                 );
-            }
-            if show_info {
                 p.text(
-                    pos2(right, y),
-                    egui::Align2::RIGHT_TOP,
-                    info,
-                    small.clone(),
-                    info_col,
+                    pos2(x, cy),
+                    Align2::LEFT_CENTER,
+                    cmd,
+                    font.clone(),
+                    th.foreground,
                 );
-            }
-        }
-        y += header_h;
-        if dropped > 0 {
-            y += 3.0;
+                p.text(
+                    pos2(right, cy),
+                    Align2::RIGHT_CENTER,
+                    status.text,
+                    small.clone(),
+                    status.text_color,
+                );
+        } else {
+            let mut y = card.top() + CARD_PAD_Y;
+            // Fila 1: `~/ruta · rama` a la izquierda, estado a la derecha.
+            p.galley(pos2(left, y), header.row1.clone(), th.foreground);
             p.text(
-                pos2(rect.left() + PAD_X, y),
-                egui::Align2::LEFT_TOP,
-                format!("… {} líneas anteriores no se muestran", dropped),
+                pos2(right, y),
+                Align2::RIGHT_TOP,
+                status.text.clone(),
                 small.clone(),
-                th.faint(),
+                status.text_color,
             );
-            y += small.size + 3.0;
-        }
-        if !out_empty {
-            y += gap;
-            let out_rect = Rect::from_min_size(pos2(rect.left() + PAD_X, y), out_g.size());
+            let mut sx = right
+                - p.layout_no_wrap(status.text.clone(), small.clone(), status.text_color)
+                    .size()
+                    .x;
+            if let Some(c) = status.icon {
+                sx -= STATUS_GAP;
+                let icon_w = p
+                    .layout_no_wrap(c.to_string(), small.clone(), status.icon_color)
+                    .size()
+                    .x;
+                p.text(
+                    pos2(sx - icon_w, y),
+                    Align2::LEFT_TOP,
+                    c.to_string(),
+                    small.clone(),
+                    status.icon_color,
+                );
+                sx -= icon_w;
+            }
+            if status.pulse {
+                let base = status.icon_color;
+                let alpha = pulse_alpha(ctx.input(|i| i.time));
+                let col = Color32::from_rgba_unmultiplied(
+                    base.r(),
+                    base.g(),
+                    base.b(),
+                    (alpha * 255.0).round() as u8,
+                );
+                p.circle_filled(
+                    pos2(sx - STATUS_GAP - DOT_R, y + small.size * 0.5),
+                    DOT_R,
+                    col,
+                );
+            }
+            // Fila 2: `> comando`, con el comando bajo el prompt.
+            let row2 = y + header.row1.size().y;
+            p.galley(pos2(left, row2), header.prompt.clone(), th.foreground);
+            p.galley(
+                pos2(left, row2) + header.command_offset,
+                header.command.clone(),
+                th.foreground,
+            );
+            y = row2 + header.command.size().y;
+            if dropped > 0 {
+                y += 3.0;
+                p.text(
+                    pos2(left, y),
+                    egui::Align2::LEFT_TOP,
+                    format!("… {} líneas anteriores no se muestran", dropped),
+                    small.clone(),
+                    th.faint(),
+                );
+                y += small.size + 3.0;
+            }
+            if !out_empty {
+                // Línea sutil entre la cabecera y la salida, con 10 px de aire.
+                y += CARD_SEP_GAP;
+                p.hline(
+                    egui::Rangef::new(left, right),
+                    y,
+                    Stroke::new(1.0, th.border()),
+                );
+                y += CARD_SEP_GAP + 1.0;
+                let out_rect = Rect::from_min_size(pos2(left, y), out_g.size());
             // ⌘+clic (Ctrl+clic en Windows) abre el enlace bajo el puntero; con
             // el enlace activo la salida no es seleccionable, para que el
             // clic no empiece una selección.
@@ -945,17 +1090,10 @@ fn draw_block(
                 events.push(BlockEvent::Select(index));
             }
             ui.advance_cursor_after_rect(rect);
+            }
         }
-        // Divider between blocks (the last one is replaced by the input rule).
-        if divider {
-            ui.painter().hline(
-                rect.x_range(),
-                rect.bottom() - 0.5,
-                Stroke::new(1.0, th.border()),
-            );
-        }
-    }
 
+        }
     if live.is_none() {
         if resp.clicked() && !link_opened {
             events.push(BlockEvent::Select(index));
@@ -1974,7 +2112,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
     }
 
     let running = pane.is_running();
-    let compact = app.settings.compact_mode;
+    let _compact = app.settings.compact_mode;
     let alive = pane.alive();
     let input_lines = pane.input.lines().count().max(1) + usize::from(pane.input.ends_with('\n'));
     let cs = cell_size(ui, &font, app.settings.line_height);
@@ -2038,66 +2176,47 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
     // Keep the pty sized to what is actually visible: the running block's
     // header and padding are not terminal rows. Programs that paint from the
     // bottom of the terminal (Claude Code, etc.) must fit above the statusline.
+    let header_h = app
+        .panes
+        .get(&id)
+        .and_then(|p| p.running.as_ref())
+        .map(|b| {
+            running_header_h(
+                ui.painter(),
+                ui.ctx(),
+                &th,
+                &font,
+                &small,
+                b,
+                blocks_rect.width(),
+            )
+        })
+        .unwrap_or(0.0);
+    // Tarjeta completa del bloque en curso: padding, cabecera y el hueco que
+    // deja la línea que separa la salida (ahí empieza la grilla del programa).
     let reserved_v = if running {
-        let pad_y = block_pad_y(compact);
-        app.panes
-            .get(&id)
-            .and_then(|p| p.running.as_ref())
-            .map_or(2.0 * pad_y, |b| {
-                let info = block_info_text(b, None);
-                let header = block_header_galleys(
-                    ui.ctx(),
-                    ui.painter(),
-                    &th,
-                    &font,
-                    &small,
-                    b,
-                    blocks_rect.width(),
-                    &info,
-                    true,
-                    0.0,
-                );
-                header.height() + BLOCK_GAP + 2.0 * pad_y
-            })
+        2.0 * CARD_PAD_Y + header_h + CARD_SEP_GAP * 2.0 + 1.0
     } else {
         0.0
     };
-    let (rows, cols) = pty_size(blocks_rect, cs, reserved_v, PAD_X);
+    // Las columnas del pty son el ancho interior de la tarjeta: 8 de margen
+    // más 14 de padding a cada lado, así la salida se envuelve justo ahí.
+    let (rows, cols) = pty_size(blocks_rect, cs, reserved_v, CARD_TEXT_X);
     if let Some(s) = app.panes.get_mut(&id).and_then(|p| p.shell.as_mut()) {
         s.resize(rows, cols);
     }
     // Bloque en ejecución con grilla: el programa también puede pedir mouse
     // sin entrar en pantalla alternativa (htop, less con mouse, etc.).
     if running {
-        let pad_y = block_pad_y(compact);
-        let header_h =
-            app.panes
-                .get(&id)
-                .and_then(|p| p.running.as_ref())
-                .map_or(2.0 * pad_y, |b| {
-                    let info = block_info_text(b, None);
-                    let header = block_header_galleys(
-                        ui.ctx(),
-                        ui.painter(),
-                        &th,
-                        &font,
-                        &small,
-                        b,
-                        blocks_rect.width(),
-                        &info,
-                        true,
-                        0.0,
-                    );
-                    header.height() + BLOCK_GAP + pad_y
-                });
-        let grid_top = (blocks_rect.bottom() - pad_y - rows as f32 * cs.y)
-            .max((blocks_rect.top() + header_h).min(blocks_rect.bottom() - cs.y));
+        let grid_top = (blocks_rect.bottom() - CARD_PAD_Y - rows as f32 * cs.y).max(
+            (blocks_rect.top() + CARD_PAD_Y + header_h).min(blocks_rect.bottom() - cs.y),
+        );
         forward_mouse(
             app,
             ui,
             id,
             blocks_rect,
-            vec2(PAD_X, grid_top - blocks_rect.top()),
+            vec2(CARD_TEXT_X, grid_top - blocks_rect.top()),
             cs,
             true,
         );
@@ -2156,8 +2275,17 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
             }
             let mut used = 0.0;
             let selected = pane.selected_block;
+            // Fila compacta del bloque anterior: decidid si el hueco entre
+            // tarjetas es de 8 px o de 4 px (colapsadas seguidas).
+            let mut prev_collapsed = false;
             for i in 0..n {
                 let highlighted = matches.contains(&i);
+                let collapsed = is_collapsed(&pane.blocks[i], None);
+                if i > 0 {
+                    let gap = card_gap(prev_collapsed, collapsed);
+                    ui.add_space(gap);
+                    used += gap;
+                }
                 let r = draw_block(
                     ui,
                     &th,
@@ -2168,18 +2296,17 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     i,
                     selected == Some(i),
                     highlighted,
-                    compact,
                     timestamps,
                     multi,
                     adapt,
                     min_contrast,
                     output_wrap(cols, cs.x),
                     line_h,
-                    i + 1 < n && pane.running.is_none(),
                     &editor_cmd,
                     &mut events,
                 );
                 used += r.height();
+                prev_collapsed = collapsed;
                 if target == Some(i) {
                     ui.scroll_to_rect(r, Some(egui::Align::Center));
                 }
@@ -2224,17 +2351,21 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
                     n,
                     false,
                     false,
-                    compact,
                     timestamps,
                     multi,
                     adapt,
                     min_contrast,
                     output_wrap(cols, cs.x),
                     line_h,
-                    true,
                     &editor_cmd,
                     &mut events,
                 );
+                if n > 0 {
+                    // El bloque en curso también se separa de la tarjeta de arriba.
+                    let gap = card_gap(prev_collapsed, false);
+                    ui.add_space(gap);
+                    used += gap;
+                }
                 used += r.height();
                 pane.running = Some(rb);
             }
@@ -3485,22 +3616,6 @@ mod tests {
     }
 
     #[test]
-    fn short_command_stays_next_to_the_prompt() {
-        assert!(command_fits_inline("npm run dev", monospace_width, 200.0));
-    }
-
-    #[test]
-    fn long_command_moves_below_the_prompt() {
-        let command = "dbx Dockerfile.staging acme/acme-mfe-form:release_29102026_8aab686 --push";
-        assert!(!command_fits_inline(command, monospace_width, 400.0));
-    }
-
-    #[test]
-    fn multiline_command_moves_below_the_prompt() {
-        assert!(!command_fits_inline("echo a\necho b", monospace_width, 400.0));
-    }
-
-    #[test]
     fn texto_de_programas_cumple_contraste_minimo() {
         let th = crate::theme::by_name("TokyoNight");
         let font = FontId::monospace(13.0);
@@ -3632,6 +3747,21 @@ mod tests {
     }
 
     #[test]
+    fn pty_cols_coinciden_con_el_interior_de_la_tarjeta() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 300.0));
+        let cell = vec2(9.5, 15.0);
+        // La tarjeta deja 8 px de margen y 14 de padding a cada lado: el pty
+        // tiene que usar exactamente ese ancho para que la salida no se
+        // envuelva antes ni después que el borde de la tarjeta.
+        let (rows, cols) = pty_size(area, cell, 0.0, CARD_TEXT_X);
+        let wrap = output_wrap(cols, cell.x);
+        let inner = card_inner_width(area.width());
+        assert!(wrap <= inner + 0.001, "wrap {wrap} > interior {inner}");
+        assert!(inner - wrap < cell.x, "sobra más de una celda");
+        assert_eq!(rows, 20);
+    }
+
+    #[test]
     fn output_wrap_es_el_ancho_real_del_pty() {
         let cell = 9.5;
         let cols = ((835.0 - PAD_X * 2.0) / cell).floor().max(10.0) as u16;
@@ -3639,19 +3769,83 @@ mod tests {
         assert_eq!(output_wrap(cols, cell), cols as f32 * cell);
         // Nunca sobrepasa el panel menos PAD_X a cada lado.
         assert!(output_wrap(cols, cell) <= 835.0 - PAD_X * 2.0);
+        // Con la tarjeta, las columnas salen de su ancho interior.
+        let cols_card = ((835.0 - CARD_TEXT_X * 2.0) / cell).floor().max(10.0) as u16;
+        assert_eq!(CARD_TEXT_X, CARD_MARGIN_X + CARD_PAD_X);
+        assert_eq!(output_wrap(cols_card, cell), cols_card as f32 * cell);
+        assert!(output_wrap(cols_card, cell) <= 835.0 - CARD_TEXT_X * 2.0);
     }
 
     #[test]
-    fn statusline_y_encabezado_neovim() {
+    fn estado_del_bloque_en_la_cabecera_de_la_tarjeta() {
         assert_eq!(statusline_h(vec2(10.0, 16.0)), 24.0);
-        assert_eq!(statusline_h(vec2(10.0, 2.0)), 20.0);
+        assert_eq!(statusline_h(vec2(2.0, 2.0)), 20.0);
+        let th = crate::theme::by_name("Dark");
         let mut b = Block::new("ls".into(), "/tmp".into(), String::new());
-        assert!(block_info_text(&b, None).contains(':'));
+        // Sin terminar: sólo la hora de arranque.
+        let s = block_status(&b, None, false, &th);
+        assert!(!s.pulse && s.icon.is_none() && s.text.contains(':'));
         b.finished = Some(b.started + chrono::Duration::milliseconds(1500));
-        assert_eq!(
-            block_info_text(&b, None),
-            format!("{}  (1.5s)", b.started.format("%H:%M:%S"))
-        );
+        b.exit_code = Some(0);
+        let s = block_status(&b, None, false, &th);
+        assert_eq!(s.text, "1.5s");
+        assert_eq!(s.icon, Some('✓'));
+        assert_eq!(s.icon_color, th.success());
+        assert_eq!(s.text_color, th.faint());
+        // Con los timestamps la hora va delante.
+        let s = block_status(&b, None, true, &th);
+        assert_eq!(s.text, format!("{}  1.5s", b.started.format("%H:%M:%S")));
+        // Fallido: ✗ salida N · duración, en rojo.
+        b.exit_code = Some(3);
+        let s = block_status(&b, None, false, &th);
+        assert_eq!(s.text, "salida 3 · 1.5s");
+        assert_eq!(s.icon, Some('✗'));
+        assert_eq!(s.icon_color, th.error());
+        assert!(th.warning() == th.ansi[3]);
+    }
+
+    #[test]
+    fn solo_colapsa_bloques_ok_y_vacios() {
+        let mut b = Block::new("true".into(), "/tmp".into(), String::new());
+        // Sin terminar: no se colapsa.
+        assert!(!is_collapsed(&b, None));
+        b.finished = Some(b.started);
+        b.exit_code = Some(0);
+        assert!(b.output.is_empty());
+        assert!(is_collapsed(&b, None));
+        // Con salida no.
+        let mut c = Block::new("true".into(), "/tmp".into(), String::new());
+        c.finished = Some(c.started);
+        c.exit_code = Some(0);
+        c.output.lines.push(vec![Cell { ch: 'x', style: Style::default() }]);
+        assert!(!is_collapsed(&c, None));
+        // Fallido no.
+        let mut f = Block::new("true".into(), "/tmp".into(), String::new());
+        f.finished = Some(f.started);
+        f.exit_code = Some(1);
+        assert!(!is_collapsed(&f, None));
+    }
+
+    #[test]
+    fn card_gap_entre_colapsadas_y_entre_tarjetas() {
+        assert_eq!(card_gap(false, false), CARD_GAP);
+        assert_eq!(card_gap(true, true), CARD_GAP_MIN);
+        // Compacta junto a una tarjeta normal: aire normal.
+        assert_eq!(card_gap(true, false), CARD_GAP);
+        assert_eq!(card_gap(false, true), CARD_GAP);
+    }
+
+    #[test]
+    fn punto_que_late_oscila_entre_04_y_1() {
+        // Picos y valles dentro del rango pedido.
+        assert!(pulse_alpha(0.4) > 0.999);
+        assert!(pulse_alpha(1.178) < 0.001 + 0.4);
+        let mut t = 0.0;
+        while t < 12.0 {
+            let a = pulse_alpha(t);
+            assert!((0.4..=1.0).contains(&a), "t={t} alpha={a}");
+            t += 0.013;
+        }
     }
 
     #[test]
