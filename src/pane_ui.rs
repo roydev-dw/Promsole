@@ -415,16 +415,10 @@ fn card_header(
         .fonts_mut(|f| f.layout_job(LayoutJob::simple_singleline("> ".to_string(), font.clone(), th.faint())));
     let lead = prompt.size().x;
     let avail = (inner_w - lead).max(48.0);
-    let command = ctx.fonts_mut(|f| {
-        f.layout_job(command_job(
-            p,
-            &block.command,
-            font,
-            th.foreground,
-            avail,
-            avail,
-        ))
-    });
+    // El job se arma FUERA de fonts_mut: command_job mide con el painter, que
+    // vuelve a tomar el candado de fuentes (deadlock si se anida).
+    let cmd_job = command_job(p, &block.command, font, th.foreground, avail, avail);
+    let command = ctx.fonts_mut(|f| f.layout_job(cmd_job));
     let row1_h = row1.size().y;
     CardHeader {
         row1,
