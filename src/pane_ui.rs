@@ -45,6 +45,8 @@ const CARD_SEP_GAP: f32 = 10.0;
 const DOT_R: f32 = 3.5;
 /// Hueco entre el icono/punto y el texto de estado.
 const STATUS_GAP: f32 = 4.0;
+/// Espacio entre el ícono de estado (✓/✗) y su texto: un espacio visible.
+const ICON_GAP: f32 = 7.0;
 /// Aire simétrico entre la regla superior y el editor de una línea, y entre
 /// el editor y la statusline. El mismo valor a ambos lados deja el centro del
 /// texto exactamente a mitad de camino entre las dos reglas.
@@ -126,7 +128,7 @@ fn block_status(
         }
     };
     if timestamps && !text.is_empty() {
-        text = format!("{hour}  {text}");
+        text = format!("{hour} · {text}");
     }
     let (icon, icon_color, text_color) = if failed {
         (Some('✗'), th.error(), th.error())
@@ -164,7 +166,7 @@ fn status_reserve(p: &egui::Painter, small: &FontId, status: &BlockStatus) -> f3
                 .x
         })
         .unwrap_or(0.0)
-        + if status.icon.is_some() { STATUS_GAP } else { 0.0 };
+        + if status.icon.is_some() { ICON_GAP } else { 0.0 };
     let dot_w = if status.pulse { DOT_R * 2.0 + STATUS_GAP } else { 0.0 };
     text_w + icon_w + dot_w
 }
@@ -802,9 +804,27 @@ const WARN_PAD: f32 = 12.0;
 const TOGGLE_PAD_X: f32 = 6.0;
 const TOGGLE_GAP: f32 = 12.0;
 
-/// Columnas de la grilla clave/valor para un ancho interior dado.
-fn kv_columns(width: f32) -> usize {
-    (((width + KV_GAP) / (KV_MIN_W + KV_GAP)).floor() as usize).max(1)
+/// Columnas de la grilla clave/valor para un ancho interior dado, acotadas a
+/// la cantidad de ítems: así las tarjetas reparten TODO el ancho.
+fn kv_columns(width: f32, items: usize) -> usize {
+    (((width + KV_GAP) / (KV_MIN_W + KV_GAP)).floor() as usize).clamp(1, items.max(1))
+}
+
+/// Ancho de cada tarjeta de la grilla para `cols` columnas en `width`.
+fn kv_cell_width(width: f32, cols: usize) -> f32 {
+    (width - KV_GAP * (cols - 1) as f32) / cols as f32
+}
+
+/// Fondo del banner de aviso.
+fn warn_bg(th: &Theme) -> Color32 {
+    mix(th.background, th.warning(), 0.12)
+}
+
+/// Texto del detalle del banner: el primer plano mezclado 0.75 con el fondo
+/// del banner, subido a contraste >= 4.5:1 si el tema no alcanza.
+fn warn_detail_color(th: &Theme) -> Color32 {
+    let bg = warn_bg(th);
+    ensure_contrast(mix(bg, th.foreground, 0.75), bg, 4.5, th.foreground, th.background)
 }
 
 type BoxChars = Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>;
@@ -850,8 +870,26 @@ impl Laid {
     }
 }
 
+/// Espacio entre un encabezado de sección y su contenido: el mismo para
+/// cualquier tipo de contenido (tarjetas, lista, aviso o texto).
+const SECTION_GAP: f32 = 6.0;
+
+/// Espacio que sigue al segmento `prev`.
+fn laid_gap_after(prev: &Laid) -> f32 {
+    if matches!(prev, Laid::Section(_)) {
+        SECTION_GAP
+    } else {
+        CARD_SEP_GAP
+    }
+}
+
 fn laid_total_height(laid: &[Laid]) -> f32 {
-    laid.iter().map(Laid::height).sum::<f32>() + CARD_SEP_GAP * laid.len().saturating_sub(1) as f32
+    laid.iter().map(Laid::height).sum::<f32>()
+        + laid
+            .iter()
+            .take(laid.len().saturating_sub(1))
+            .map(laid_gap_after)
+            .sum::<f32>()
 }
 
 /// Maqueta un texto envuelto. Sólo toma el candado de fuentes aquí, nunca
@@ -895,8 +933,8 @@ fn layout_structured(
                 out.push(Laid::Section(wrapped_galley(ctx, &t, small, th.muted(), w)));
             }
             Segment::KeyValues(pairs) => {
-                let cols = kv_columns(w);
-                let cell_w = (w - KV_GAP * (cols - 1) as f32) / cols as f32;
+                let cols = kv_columns(w, pairs.len());
+                let cell_w = kv_cell_width(w, cols);
                 let inner = (cell_w - 2.0 * KV_PAD).max(20.0);
                 let mut cells = Vec::new();
                 for (k, v) in pairs {
@@ -1105,7 +1143,7 @@ fn paint_structured(
                 p.rect(
                     r,
                     KV_RADIUS,
-                    mix(th.background, th.warning(), 0.12),
+                    warn_bg(th),
                     Stroke::new(1.0, mix(th.background, th.warning(), 0.35)),
                     StrokeKind::Inside,
                 );
@@ -1114,7 +1152,7 @@ fn paint_structured(
                     p.galley(
                         pos2(x + WARN_PAD, y + WARN_PAD + title.size().y + 4.0),
                         d.clone(),
-                        th.muted(),
+                        warn_detail_color(th),
                     );
                 }
             }
@@ -1128,7 +1166,7 @@ fn paint_structured(
                 }
             }
         }
-        y += h + CARD_SEP_GAP;
+        y += h + laid_gap_after(seg);
     }
     clicked
 }
@@ -1333,7 +1371,7 @@ fn draw_block(
                     .size()
                     .x;
             if let Some(c) = status.icon {
-                sx -= STATUS_GAP;
+                sx -= ICON_GAP;
                 let icon_w = p
                     .layout_no_wrap(c.to_string(), small.clone(), status.icon_color)
                     .size()
@@ -1369,8 +1407,15 @@ fn draw_block(
                 let size = vec2(toggle_w, g.size().y + 4.0);
                 let r = Rect::from_min_size(pos2(sx - TOGGLE_GAP - size.x, y - 2.0), size);
                 let tresp = ui.interact(r, id.with("raw_toggle"), Sense::click());
-                let color = if tresp.hovered() {
-                    p.rect_filled(r, 4.0, th.surface2());
+                // Botón fantasma: fondo y borde siempre; en hover, más claro.
+                let hovered = tresp.hovered();
+                let fill = if hovered {
+                    mix(th.surface2(), th.foreground, 0.10)
+                } else {
+                    th.surface2()
+                };
+                p.rect(r, 6.0, fill, Stroke::new(1.0, th.border()), StrokeKind::Inside);
+                let color = if hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     th.foreground
                 } else {
@@ -4204,7 +4249,7 @@ mod tests {
         assert_eq!(s.text_color, th.faint());
         // Con los timestamps la hora va delante.
         let s = block_status(&b, None, true, &th);
-        assert_eq!(s.text, format!("{}  1.5s", b.started.format("%H:%M:%S")));
+        assert_eq!(s.text, format!("{} · 1.5s", b.started.format("%H:%M:%S")));
         // Fallido: ✗ salida N · duración, en rojo.
         b.exit_code = Some(3);
         let s = block_status(&b, None, false, &th);
@@ -4239,12 +4284,40 @@ mod tests {
     #[test]
     fn kv_columnas_segun_ancho() {
         // floor((ancho + 8) / (150 + 8)), mínimo 1.
-        assert_eq!(kv_columns(100.0), 1);
-        assert_eq!(kv_columns(150.0), 1);
-        assert_eq!(kv_columns(307.0), 1);
-        assert_eq!(kv_columns(308.0), 2);
-        assert_eq!(kv_columns(470.0), 3);
-        assert_eq!(kv_columns(790.0), 5);
+        assert_eq!(kv_columns(100.0, 9), 1);
+        assert_eq!(kv_columns(150.0, 9), 1);
+        assert_eq!(kv_columns(307.0, 9), 1);
+        assert_eq!(kv_columns(308.0, 9), 2);
+        assert_eq!(kv_columns(470.0, 9), 3);
+        assert_eq!(kv_columns(790.0, 9), 5);
+        // Acotadas a la cantidad de ítems.
+        assert_eq!(kv_columns(790.0, 3), 3);
+        assert_eq!(kv_columns(790.0, 0), 1);
+    }
+
+    #[test]
+    fn detalle_del_banner_cumple_contraste_en_todos_los_temas() {
+        let lin = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        for th in crate::theme::themes() {
+            let (a, b) = (lum(warn_detail_color(&th)), lum(warn_bg(&th)));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{}: contraste {ratio}", th.name);
+        }
+    }
+
+    #[test]
+    fn grilla_kv_reparte_todo_el_ancho() {
+        for (w, n) in [(308.0_f32, 4_usize), (470.0, 3), (790.0, 3), (790.0, 9), (200.0, 2)] {
+            let cols = kv_columns(w, n);
+            let cw = kv_cell_width(w, cols);
+            let total = cw * cols as f32 + KV_GAP * (cols - 1) as f32;
+            assert!((total - w).abs() < 0.01, "w={w} n={n}: {total}");
+            assert!(cw >= KV_MIN_W || cols == 1);
+        }
     }
 
     #[test]
