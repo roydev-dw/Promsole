@@ -28,11 +28,20 @@ const BLOCK_GAP: f32 = 8.0;
 const CMD_PAD: f32 = 7.0;
 const CMD_RADIUS: f32 = 4.0;
 const PROGRESS_H: f32 = 2.0;
-const STATE_DOT_R: f32 = 2.0;
+const STATE_DOT_R: f32 = 3.0;
 
-/// Escalas de fuente respecto del título.
+/// Sangría del texto respecto del borde interior de la tarjeta (columna del título).
+const TITLE_INDENT: f32 = 22.0;
+/// Ancho del ícono de rama con su aire, y separación entre elementos de la fila de ruta.
+const BRANCH_ICON_W: f32 = 16.0;
+const PATH_GAP: f32 = 8.0;
+/// Desplazamiento del campo de búsqueda: su `❯` cae sobre el `❯_` de las
+/// tarjetas (CARD_PAD + 7 de centro del ícono - 3 de centro del glifo) y el
+/// placeholder (SEARCH_TEXT_X = 18) sobre la columna de los títulos.
+const SEARCH_INDENT: f32 = CARD_PAD + 4.0;
+
+/// Escala de fuente de ruta y comando respecto del título.
 const PATH_SCALE: f32 = 0.9;
-const CMD_SCALE: f32 = 0.82;
 
 /// Texto «N aviso(s)» del indicador derecho.
 fn warnings_label(n: usize) -> String {
@@ -131,7 +140,7 @@ fn indeterminate_span(width: f32, time: f64) -> (f32, f32) {
 
 fn paint_bar(p: &egui::Painter, th: &Theme, track_bg: Color32, rect: Rect, bar: Bar, time: f64) {
     let r = rect.height() * 0.5;
-    p.rect_filled(rect, r, theme::mix(track_bg, th.foreground, 0.10));
+    p.rect_filled(rect, r, theme::mix(track_bg, th.foreground, 0.18));
     let (x0, x1, color) = match bar {
         Bar::Percent(pc, kind) => {
             let color = match kind {
@@ -426,20 +435,12 @@ fn closed_submenu(ui: &mut egui::Ui, th: &Theme, list: &[crate::closed_tabs::Clo
     out
 }
 
-/// Título de la fila: personalizado > programa en pantalla/ejecución > carpeta actual.
-pub(crate) fn row_title(app: &App, tab: &Tab, path: &str, cwd: &str) -> String {
+/// Título de la fila: el explícito de la pestaña o, si no hay, la carpeta actual.
+pub(crate) fn row_title(app: &App, tab: &Tab, _path: &str, cwd: &str) -> String {
     if let Some(t) = &tab.custom_title {
         return t.clone();
     }
-    let live = app
-        .panes
-        .get(&tab.focused)
-        .map(|p| p.is_running() || p.in_alt_screen())
-        .unwrap_or(false);
     let app_title = app.tab_title(tab);
-    if live && app_title != path {
-        return app_title;
-    }
     let dir = Path::new(cwd);
     if dirs::home_dir().as_deref() == Some(dir) {
         return "Nueva sesión".to_string();
@@ -447,21 +448,6 @@ pub(crate) fn row_title(app: &App, tab: &Tab, path: &str, cwd: &str) -> String {
     dir.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or(app_title)
-}
-
-/// Corta una ruta por la IZQUIERDA con "…" para conservar el final del path.
-fn truncate_left(p: &egui::Painter, text: &str, font: FontId, color: Color32, max: f32) -> String {
-    if p.layout_no_wrap(text.to_string(), font.clone(), color).size().x <= max {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    for skip in 1..chars.len() {
-        let s: String = std::iter::once('…').chain(chars[skip..].iter().copied()).collect();
-        if p.layout_no_wrap(s.clone(), font.clone(), color).size().x <= max {
-            return s;
-        }
-    }
-    "…".to_string()
 }
 
 /// Corta una ruta por la DERECHA con "…" (útil antes de los números git).
@@ -569,15 +555,79 @@ struct CardFonts {
     title_h: f32,
     path_h: f32,
     cmd_h: f32,
+    plan: PathPlan,
 }
 
-/// Alto de la tarjeta según su contenido: título + ruta, más la caja del
-/// último comando (sólo la activa) y la barra de progreso (sólo en curso).
-fn card_height(title_h: f32, path_h: f32, cmd_h: Option<f32>, bar: bool) -> f32 {
+/// Cómo se reparte la fila de ruta: qué versión de la ruta se muestra y si la
+/// rama va en la misma fila o en una línea propia.
+#[derive(Clone, Debug, PartialEq)]
+struct PathPlan {
+    path: String,
+    branch_inline: bool,
+    branch_line: bool,
+}
+
+/// `~/a/b/c` -> `~/…/c`; `/a/b/c` -> `/…/c`. `None` si no hay carpetas intermedias.
+fn abbreviate_path(path: &str) -> Option<String> {
+    let (root, rest) = match path.strip_prefix('~') {
+        Some(r) => ("~", r),
+        None => ("", path),
+    };
+    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    Some(format!("{root}/…/{}", parts[parts.len() - 1]))
+}
+
+/// Último componente completo de la ruta.
+fn last_component(path: &str) -> String {
+    path.split('/').rev().find(|s| !s.is_empty()).unwrap_or(path).to_string()
+}
+
+/// Decide la distribución de la fila de ruta sin cortar nombres a media
+/// palabra: ruta completa, luego abreviada, luego solo el último componente.
+/// Si la rama no cabe junto a la ruta, pasa a su propia línea.
+fn plan_path_row(measure: &dyn Fn(&str) -> f32, path: &str, branch_w: Option<f32>, changes_w: f32, avail: f32) -> PathPlan {
+    let mut candidates = vec![path.to_string()];
+    if let Some(a) = abbreviate_path(path) {
+        candidates.push(a);
+    }
+    let last = last_component(path);
+    if !candidates.contains(&last) {
+        candidates.push(last.clone());
+    }
+    let changes_slot = if changes_w > 0.0 { changes_w + PATH_GAP } else { 0.0 };
+    match branch_w {
+        Some(bw) => {
+            if let Some(c) = candidates.iter().find(|c| measure(c) + PATH_GAP + bw + changes_slot <= avail) {
+                return PathPlan { path: c.clone(), branch_inline: true, branch_line: false };
+            }
+            let c = candidates.iter().find(|c| measure(c) <= avail).cloned().unwrap_or(last);
+            PathPlan { path: c, branch_inline: false, branch_line: true }
+        }
+        None => {
+            let c = candidates.iter().find(|c| measure(c) + changes_slot <= avail).cloned().unwrap_or(last);
+            PathPlan { path: c, branch_inline: false, branch_line: false }
+        }
+    }
+}
+
+/// Ícono de rama seguido del nombre, empezando en `x`.
+fn paint_branch(p: &egui::Painter, font: FontId, color: Color32, text: &str, x: f32, y: f32) {
+    icons::branch(p, Rect::from_center_size(pos2(x + 7.0, y), vec2(14.0, 14.0)), color);
+    p.text(pos2(x + BRANCH_ICON_W, y), Align2::LEFT_CENTER, text, font, color);
+}
+
+/// Alto de la tarjeta según su contenido: título + ruta (más la rama si va en
+/// su propia línea), la caja del último comando (sólo la activa) y la barra de
+/// progreso (sólo en curso).
+fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>, bar: bool) -> f32 {
     2.0 * CARD_PAD
         + title_h
         + LINE_GAP
         + path_h
+        + if branch_line { LINE_GAP + path_h } else { 0.0 }
         + cmd_h.map(|h| BLOCK_GAP + h + 2.0 * CMD_PAD).unwrap_or(0.0)
         + if bar { BLOCK_GAP + PROGRESS_H } else { 0.0 }
 }
@@ -605,7 +655,6 @@ fn paint_card(
     }
     let soft = theme::mix(fill, th.foreground, 0.72);
     let (l, r) = (rect.left() + CARD_PAD, rect.right() - CARD_PAD);
-    let inner_w = r - l;
     let is_ws = row.workspace.is_some();
     let mut y = rect.top() + CARD_PAD;
 
@@ -618,12 +667,12 @@ fn paint_card(
     } else {
         icons::terminal(&p, icon_rect, icon_c);
     }
-    let text_x = l + 22.0;
+    let text_x = l + TITLE_INDENT;
 
     // Indicador derecho (prioridad: avisos, falla, activa, en curso, fin).
     let ind = pick_indicator(row.warnings, row.failed, active, row.running, row.finish_mark);
     let ind_label: Option<(String, Color32)> = match &ind {
-        Indicator::Warnings(n) => Some((warnings_label(*n), th.warning())),
+        Indicator::Warnings(n) => Some((format!("▲ {}", warnings_label(*n)), th.warning())),
         Indicator::Failed(c) => Some((format!("salida {c}"), th.error())),
         _ => None,
     };
@@ -666,46 +715,50 @@ fn paint_card(
     // ------------------------------------------------------------- fila 2
     y += f.title_h + LINE_GAP;
     let y2 = y + f.path_h * 0.5;
-    let change_font = f.path.clone();
     let has_changes = row.insertions > 0 || row.deletions > 0;
-    let mut path_right = r;
-    if has_changes {
-        let w = git_changes_width(&p, change_font.clone(), row.insertions, row.deletions);
-        paint_git_changes(&p, change_font, th, row.insertions, row.deletions, r, y2);
-        path_right -= w + 8.0;
+    let changes_w = git_changes_width(&p, f.path.clone(), row.insertions, row.deletions);
+    let changes_slot = if has_changes { changes_w + PATH_GAP } else { 0.0 };
+    let branch_color = theme::mix(th.muted(), th.foreground, 0.25);
+    let changes_on_path_row = has_changes && !f.plan.branch_line;
+    if changes_on_path_row {
+        paint_git_changes(&p, f.path.clone(), th, row.insertions, row.deletions, r, y2);
     }
-    if !row.branch.is_empty() {
-        let bc = theme::mix(th.muted(), th.foreground, 0.25);
-        let max = (inner_w * 0.35).min((path_right - text_x - 40.0).max(0.0));
-        if max > 24.0 {
-            let b = truncate_right(&p, &row.branch, f.path.clone(), bc, max - 16.0);
-            let bw = p.layout_no_wrap(b.clone(), f.path.clone(), bc).size().x;
-            p.text(pos2(path_right, y2), Align2::RIGHT_CENTER, b, f.path.clone(), bc);
-            icons::branch(
-                &p,
-                Rect::from_center_size(pos2(path_right - bw - 9.0, y2), vec2(14.0, 14.0)),
-                bc,
-            );
-            path_right -= bw + 16.0 + 8.0;
-        }
+    if f.plan.branch_inline {
+        let bw = p.layout_no_wrap(row.branch.clone(), f.path.clone(), branch_color).size().x + BRANCH_ICON_W;
+        let right = r - changes_slot;
+        paint_branch(&p, f.path.clone(), branch_color, &row.branch, right - bw, y2);
     }
-    let path = truncate_left(&p, &row.path, f.path.clone(), th.muted(), (path_right - text_x).max(20.0));
+    let path_max = (r - text_x - if changes_on_path_row { changes_slot } else { 0.0 }).max(20.0);
+    let path = truncate_right(&p, &f.plan.path, f.path.clone(), th.muted(), path_max);
     p.text(pos2(text_x, y2), Align2::LEFT_CENTER, path, f.path.clone(), th.muted());
     y += f.path_h;
+
+    // ------------------------------------------- fila 2b: rama en línea propia
+    if f.plan.branch_line {
+        y += LINE_GAP;
+        let y_rama = y + f.path_h * 0.5;
+        if has_changes {
+            paint_git_changes(&p, f.path.clone(), th, row.insertions, row.deletions, r, y_rama);
+        }
+        let max = (r - text_x - BRANCH_ICON_W - changes_slot).max(20.0);
+        let rama = truncate_right(&p, &row.branch, f.path.clone(), branch_color, max);
+        paint_branch(&p, f.path.clone(), branch_color, &rama, text_x, y_rama);
+        y += f.path_h;
+    }
 
     // ------------------------------------------- fila 3a: último comando
     if show_cmd {
         if let Some(cmd) = &row.last_cmd {
             y += BLOCK_GAP;
             let sunk = if th.dark { theme::mix(fill, th.background, 0.55) } else { theme::mix(fill, th.foreground, 0.07) };
-            let bx = Rect::from_min_size(pos2(l, y), vec2(inner_w, f.cmd_h + 2.0 * CMD_PAD));
+            let bx = Rect::from_min_size(pos2(text_x, y), vec2(r - text_x, f.cmd_h + 2.0 * CMD_PAD));
             p.rect_filled(bx, CMD_RADIUS, sunk);
             let prompt = "❯ ";
             let pw = p.layout_no_wrap(prompt.into(), f.cmd.clone(), th.faint()).size().x;
             let cy3 = bx.center().y;
-            p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, prompt, f.cmd.clone(), theme::mix(sunk, th.foreground, 0.35));
+            p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, prompt, f.cmd.clone(), th.faint());
             let cc = theme::mix(sunk, th.foreground, 0.75);
-            let t = truncate_right(&p, cmd, f.cmd.clone(), cc, (inner_w - 2.0 * CMD_PAD - pw).max(20.0));
+            let t = truncate_right(&p, cmd, f.cmd.clone(), cc, (bx.width() - 2.0 * CMD_PAD - pw).max(20.0));
             p.text(pos2(bx.left() + CMD_PAD + pw, cy3), Align2::LEFT_CENTER, t, f.cmd.clone(), cc);
             y = bx.bottom();
         }
@@ -715,7 +768,7 @@ fn paint_card(
     if let Some(bar) = row.bar {
         y += BLOCK_GAP;
         let time = ui.ctx().input(|i| i.time);
-        paint_bar(&p, th, fill, Rect::from_min_size(pos2(l, y), vec2(inner_w, PROGRESS_H)), bar, time);
+        paint_bar(&p, th, fill, Rect::from_min_size(pos2(text_x, y), vec2(r - text_x, PROGRESS_H)), bar, time);
         if bar == Bar::Indeterminate {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -764,8 +817,8 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 let plus = icons::button_rect(pos2(hdr.right() - 5.5, cy));
                 let split = icons::button_rect(pos2(plus.left() - gap - BTN / 2.0, cy));
                 let field = Rect::from_min_max(
-                    pos2(hdr.left() + 0.5, hdr.bottom() - widgets::SEARCH_H),
-                    pos2((split.left() - gap).max(hdr.left() + 44.0), hdr.bottom()),
+                    pos2(hdr.left() + SEARCH_INDENT, hdr.bottom() - widgets::SEARCH_H),
+                    pos2((split.left() - gap).max(hdr.left() + SEARCH_INDENT + 44.0), hdr.bottom()),
                 );
                 widgets::search_field_bare(ui, app, Id::new("tab_filter"), &mut tab_filter, "Buscar pestañas…", field);
                 // Divisor de 1 px del ancho de las tarjetas, en la línea base del encabezado.
@@ -868,11 +921,19 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let title_font = if active { app.ui_bold(0.0) } else { app.ui_font(0.0) };
                     let size = title_font.size;
                     let path_font = FontId::monospace((size * PATH_SCALE).max(9.0));
-                    let cmd_font = FontId::monospace((size * CMD_SCALE).max(8.0));
+                    let cmd_font = path_font.clone();
                     let line_h = |f: &FontId| ui.painter().layout_no_wrap("Hg".into(), f.clone(), Color32::WHITE).size().y;
-                    let (title_h, path_h, cmd_h) = (line_h(&title_font), line_h(&path_font), line_h(&cmd_font));
+                    let (title_h, path_h, cmd_h) = (line_h(&title_font), line_h(&path_font), line_h(&path_font));
                     let show_cmd = active && row.last_cmd.is_some();
-                    let card_h = card_height(title_h, path_h, show_cmd.then_some(cmd_h), row.bar.is_some());
+                    let plan = {
+                        let painter = ui.painter();
+                        let medir = |s: &str| painter.layout_no_wrap(s.to_string(), path_font.clone(), Color32::WHITE).size().x;
+                        let ancho_rama = (!row.branch.is_empty()).then(|| medir(&row.branch) + BRANCH_ICON_W);
+                        let ancho_cambios = git_changes_width(painter, path_font.clone(), row.insertions, row.deletions);
+                        let disponible = ui.available_width() - 2.0 * CARD_PAD - TITLE_INDENT;
+                        plan_path_row(&medir, &row.path, ancho_rama, ancho_cambios, disponible)
+                    };
+                    let card_h = card_height(title_h, path_h, plan.branch_line, show_cmd.then_some(cmd_h), row.bar.is_some());
                     let slot = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover()).0;
                     // La tarjeta ocupa todo el ancho del panel (8px de margen).
                     let rect = slot;
@@ -911,6 +972,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         title_h,
                         path_h,
                         cmd_h,
+                        plan,
                     };
                     let (fill, close_rect, _title_y) =
                         paint_card(ui, &th, row, rect, active, hovered, in_center, show_cmd, &fonts);
@@ -1230,10 +1292,39 @@ mod tests {
 
     #[test]
     fn alto_de_tarjeta_crece_con_el_contenido() {
-        let base = card_height(14.0, 12.0, None, false);
+        let base = card_height(14.0, 12.0, false, None, false);
         assert_eq!(base, 2.0 * CARD_PAD + 14.0 + LINE_GAP + 12.0);
-        assert!(card_height(14.0, 12.0, Some(11.0), false) > base);
-        assert_eq!(card_height(14.0, 12.0, None, true), base + BLOCK_GAP + PROGRESS_H);
+        assert!(card_height(14.0, 12.0, false, Some(11.0), false) > base);
+        assert_eq!(card_height(14.0, 12.0, false, None, true), base + BLOCK_GAP + PROGRESS_H);
+        assert_eq!(card_height(14.0, 12.0, true, None, false), base + LINE_GAP + 12.0);
+    }
+
+    #[test]
+    fn abrevia_carpetas_intermedias() {
+        assert_eq!(abbreviate_path("~/dev/proyectos/terminal-studio").as_deref(), Some("~/…/terminal-studio"));
+        assert_eq!(abbreviate_path("/usr/local/bin").as_deref(), Some("/…/bin"));
+        assert_eq!(abbreviate_path("~/dev"), None);
+        assert_eq!(abbreviate_path("~"), None);
+        assert_eq!(last_component("~/dev/terminal-studio"), "terminal-studio");
+        assert_eq!(last_component("~"), "~");
+    }
+
+    #[test]
+    fn fila_de_ruta_nunca_corta_a_media_palabra() {
+        let medir = |s: &str| s.chars().count() as f32 * 10.0;
+        let ruta = "~/dev/terminal-studio";
+        let rama = Some(5.0 * 10.0 + 16.0);
+        let todo = plan_path_row(&medir, ruta, rama, 40.0, 1000.0);
+        assert_eq!(todo, PathPlan { path: ruta.into(), branch_inline: true, branch_line: false });
+        let abreviada = plan_path_row(&medir, ruta, rama, 40.0, 320.0);
+        assert_eq!(abreviada.path, "~/…/terminal-studio");
+        assert!(abreviada.branch_inline);
+        let rama_aparte = plan_path_row(&medir, ruta, rama, 40.0, 200.0);
+        assert!(rama_aparte.branch_line && !rama_aparte.branch_inline);
+        assert_eq!(rama_aparte.path, "~/…/terminal-studio");
+        let solo_ultimo = plan_path_row(&medir, ruta, None, 0.0, 170.0);
+        assert_eq!(solo_ultimo.path, "terminal-studio");
+        assert!(!solo_ultimo.branch_line);
     }
 
     #[test]
