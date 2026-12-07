@@ -331,6 +331,13 @@ impl Pane {
                         let cwd = self.cwd.to_string_lossy().to_string();
                         self.running =
                             Some(Block::new(String::new(), cwd, self.git_branch.clone()));
+                    } else if let Some(b) = &mut self.running {
+                        // Comandos encolados (--run, reanudar): `run` pudo crear el
+                        // bloque entre OSC 133;D y el OSC 6973 del precmd, con la
+                        // rama del comando anterior. Al arrancar (C) el precmd ya
+                        // terminó: la rama y la carpeta vigentes son las buenas.
+                        b.git_branch = self.git_branch.clone();
+                        b.cwd = self.cwd.to_string_lossy().to_string();
                     }
                 }
                 CommandEnd(code) => {
