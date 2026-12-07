@@ -17,6 +17,7 @@ use crate::context;
 use crate::icons;
 use crate::model::{Block, GalleyCache, PaneId};
 use crate::mouse::{MouseMode, MouseState, encode_button, motion_bytes, wheel_bytes};
+use crate::structured::{ItemStatus, Segment, is_structured, parse};
 use crate::term::{Cell, OutputBuffer, Style};
 use crate::theme::{Theme, ensure_contrast, mix};
 use crate::widgets::{self, Sep};
@@ -419,12 +420,12 @@ fn card_header(
     // vuelve a tomar el candado de fuentes (deadlock si se anida).
     let cmd_job = command_job(p, &block.command, font, th.foreground, avail, avail);
     let command = ctx.fonts_mut(|f| f.layout_job(cmd_job));
-    let row1_h = row1.size().y;
     CardHeader {
         row1,
         prompt,
         command,
-        command_offset: vec2(lead, row1_h),
+        // Sólo desplazamiento horizontal: la fila 2 ya parte bajo la fila 1.
+        command_offset: vec2(lead, 0.0),
     }
 }
 
@@ -570,26 +571,20 @@ fn paint_prompt_separators(
     }
 }
 
+/// Arma el job de un slice de líneas (con colores ANSI). Los rangos OSC 8 se
+/// calculan aparte porque dependen del buffer completo.
 fn output_job(
-    buf: &OutputBuffer,
+    lines: &[Vec<Cell>],
     th: &Theme,
     font: &FontId,
     wrap: f32,
     adapt: bool,
     min_contrast: f32,
     line_h: f32,
-) -> (
-    LayoutJob,
-    Vec<(Range<usize>, String)>,
-    Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>,
-) {
+) -> (LayoutJob, Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     job.wrap.break_anywhere = true;
-    // Sólo se maquetan las últimas líneas: un bloque de decenas de miles de
-    // líneas no puede armarse entero en cada cuadro.
-    let all = buf.trimmed_lines();
-    let lines = &all[crate::term::display_skip(all.len())..];
     let mut char_index = 0usize;
     let mut box_chars = Vec::new();
     for (li, line) in lines.iter().enumerate() {
@@ -641,8 +636,13 @@ fn output_job(
             char_index += 1;
         }
     }
-    // Rangos OSC 8: la misma cuenta de caracteres que construyó el job.
-    (job, buf.osc8_ranges(), box_chars)
+    (job, box_chars)
+}
+
+/// Texto plano de una línea de celdas, sin el relleno final.
+fn line_text(line: &[Cell]) -> String {
+    let s: String = line.iter().map(|c| c.ch).collect();
+    s.trim_end().to_string()
 }
 
 fn cached_galley(
@@ -680,13 +680,21 @@ fn cached_galley(
             return c.galley.clone();
         }
     }
-    let (job, osc8_links, box_chars) = output_job(buf, th, font, wrap, adapt, min_contrast, line_h);
+    // Sólo se maquetan las últimas líneas: un bloque de decenas de miles de
+    // líneas no puede armarse entero en cada cuadro.
+    let all = buf.trimmed_lines();
+    let lines = &all[crate::term::display_skip(all.len())..];
+    let (job, box_chars) = output_job(lines, th, font, wrap, adapt, min_contrast, line_h);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let texts: Vec<String> = lines.iter().map(|l| line_text(l)).collect();
+    let refs: Vec<&str> = texts.iter().map(|t| t.as_str()).collect();
     *cache = Some(GalleyCache {
         key,
         galley: galley.clone(),
-        osc8_links,
+        // Rangos OSC 8: la misma cuenta de caracteres que construyó el job.
+        osc8_links: buf.osc8_ranges(),
         box_chars,
+        segments: Arc::new(parse(&refs)),
     });
     galley
 }
@@ -779,6 +787,352 @@ enum BlockEvent {
     ClosePane,
 }
 
+// ------------------------------------------------- vista estructurada (F3)
+
+/// Ancho mínimo de una mini-tarjeta clave/valor.
+const KV_MIN_W: f32 = 150.0;
+const KV_GAP: f32 = 8.0;
+const KV_PAD: f32 = 10.0;
+const KV_RADIUS: f32 = 8.0;
+/// Columna del icono en la lista con estado.
+const ITEM_ICON_W: f32 = 18.0;
+const ITEM_GAP: f32 = 4.0;
+const WARN_PAD: f32 = 12.0;
+/// Padding horizontal y separación del botón «Texto original» en la cabecera.
+const TOGGLE_PAD_X: f32 = 6.0;
+const TOGGLE_GAP: f32 = 12.0;
+
+/// Columnas de la grilla clave/valor para un ancho interior dado.
+fn kv_columns(width: f32) -> usize {
+    (((width + KV_GAP) / (KV_MIN_W + KV_GAP)).floor() as usize).max(1)
+}
+
+type BoxChars = Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>;
+
+/// Un segmento ya medido: su alto se conoce antes de reservar la tarjeta.
+enum Laid {
+    Section(Arc<egui::Galley>),
+    Grid {
+        cells: Vec<(Arc<egui::Galley>, Arc<egui::Galley>)>,
+        cols: usize,
+        cell_w: f32,
+        row_h: Vec<f32>,
+    },
+    Items(Vec<(ItemStatus, Arc<egui::Galley>)>),
+    Warning {
+        title: Arc<egui::Galley>,
+        detail: Option<Arc<egui::Galley>>,
+    },
+    Text {
+        galley: Arc<egui::Galley>,
+        box_chars: BoxChars,
+    },
+}
+
+impl Laid {
+    fn height(&self) -> f32 {
+        match self {
+            Laid::Section(g) => g.size().y,
+            Laid::Grid { row_h, .. } => {
+                row_h.iter().sum::<f32>() + KV_GAP * row_h.len().saturating_sub(1) as f32
+            }
+            Laid::Items(items) => {
+                items.iter().map(|(_, g)| g.size().y).sum::<f32>()
+                    + ITEM_GAP * items.len().saturating_sub(1) as f32
+            }
+            Laid::Warning { title, detail } => {
+                2.0 * WARN_PAD
+                    + title.size().y
+                    + detail.as_ref().map(|d| 4.0 + d.size().y).unwrap_or(0.0)
+            }
+            Laid::Text { galley, .. } => galley.size().y,
+        }
+    }
+}
+
+fn laid_total_height(laid: &[Laid]) -> f32 {
+    laid.iter().map(Laid::height).sum::<f32>() + CARD_SEP_GAP * laid.len().saturating_sub(1) as f32
+}
+
+/// Maqueta un texto envuelto. Sólo toma el candado de fuentes aquí, nunca
+/// anidado con mediciones del painter.
+fn wrapped_galley(
+    ctx: &egui::Context,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    wrap: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::simple(text.to_string(), font.clone(), color, wrap);
+    job.wrap.break_anywhere = true;
+    ctx.fonts_mut(|f| f.layout_job(job))
+}
+
+fn line_is_blank(line: &[Cell]) -> bool {
+    line.iter().all(|c| c.ch.is_whitespace())
+}
+
+/// Mide todos los segmentos para el ancho interior `w`.
+#[allow(clippy::too_many_arguments)]
+fn layout_structured(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    small: &FontId,
+    segs: &[Segment],
+    lines: &[Vec<Cell>],
+    w: f32,
+    adapt: bool,
+    min_contrast: f32,
+    line_h: f32,
+) -> Vec<Laid> {
+    let mut out = Vec::new();
+    for seg in segs {
+        match seg {
+            Segment::Section(title) => {
+                let t = title.to_uppercase();
+                out.push(Laid::Section(wrapped_galley(ctx, &t, small, th.muted(), w)));
+            }
+            Segment::KeyValues(pairs) => {
+                let cols = kv_columns(w);
+                let cell_w = (w - KV_GAP * (cols - 1) as f32) / cols as f32;
+                let inner = (cell_w - 2.0 * KV_PAD).max(20.0);
+                let mut cells = Vec::new();
+                for (k, v) in pairs {
+                    // Truncar mide con el painter: va antes de tomar fonts_mut.
+                    let k = truncate_right_text(p, k, small, th.muted(), inner);
+                    let v = truncate_right_text(p, v, font, th.foreground, inner);
+                    let kg = ctx.fonts_mut(|f| {
+                        f.layout_job(LayoutJob::simple_singleline(k, small.clone(), th.muted()))
+                    });
+                    let vg = ctx.fonts_mut(|f| {
+                        f.layout_job(LayoutJob::simple_singleline(v, font.clone(), th.foreground))
+                    });
+                    cells.push((kg, vg));
+                }
+                let row_h = cells
+                    .chunks(cols)
+                    .map(|row| {
+                        row.iter()
+                            .map(|(k, v)| 2.0 * KV_PAD + k.size().y + 2.0 + v.size().y)
+                            .fold(0.0, f32::max)
+                    })
+                    .collect();
+                out.push(Laid::Grid {
+                    cells,
+                    cols,
+                    cell_w,
+                    row_h,
+                });
+            }
+            Segment::Items(items) => {
+                let items = items
+                    .iter()
+                    .map(|it| {
+                        (
+                            it.status,
+                            wrapped_galley(ctx, &it.text, font, th.foreground, w - ITEM_ICON_W),
+                        )
+                    })
+                    .collect();
+                out.push(Laid::Items(items));
+            }
+            Segment::Warning { title, detail } => {
+                let iw = w - 2.0 * WARN_PAD;
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = iw;
+                job.wrap.break_anywhere = true;
+                let fmt = TextFormat {
+                    font_id: font.clone(),
+                    color: th.warning(),
+                    ..Default::default()
+                };
+                job.append(&format!("▲ {title}"), 0.0, fmt);
+                let title_g = ctx.fonts_mut(|f| f.layout_job(job));
+                let detail_g = if detail.is_empty() {
+                    None
+                } else {
+                    let txt: Vec<&str> = detail.iter().map(|d| d.trim()).collect();
+                    Some(wrapped_galley(ctx, &txt.join("\n"), small, th.muted(), iw))
+                };
+                out.push(Laid::Warning {
+                    title: title_g,
+                    detail: detail_g,
+                });
+            }
+            Segment::Text(range) => {
+                let end = range.end.min(lines.len());
+                let mut a = range.start.min(end);
+                let mut b = end;
+                while a < b && line_is_blank(&lines[a]) {
+                    a += 1;
+                }
+                while b > a && line_is_blank(&lines[b - 1]) {
+                    b -= 1;
+                }
+                if a == b {
+                    continue;
+                }
+                let (job, box_chars) =
+                    output_job(&lines[a..b], th, font, w, adapt, min_contrast, line_h);
+                let galley = ctx.fonts_mut(|f| f.layout_job(job));
+                out.push(Laid::Text { galley, box_chars });
+            }
+        }
+    }
+    out
+}
+
+/// Pinta caracteres de recuadro/bloque con geometría a celda completa.
+fn paint_box_chars(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, boxes: &BoxChars) {
+    if boxes.is_empty() {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    // Ancho de un carácter normal (M) para casos de wrap.
+    let char_w =
+        galley.pos_from_cursor(CCursor::new(1)).min.x - galley.pos_from_cursor(CCursor::new(0)).min.x;
+    for &(idx, glyph, color) in boxes {
+        let a = galley.pos_from_cursor(CCursor::new(idx));
+        let b = galley.pos_from_cursor(CCursor::new(idx + 1));
+        // Si el salto de línea hace que x1 salte a la fila siguiente, usamos char_w.
+        let same_row = (a.min.y - b.min.y).abs() < 0.5;
+        let x0 = a.min.x;
+        let x1 = if same_row { b.min.x } else { x0 + char_w.max(1.0) };
+        let cell = Rect::from_min_max(
+            pos2(origin.x + x0, origin.y + a.min.y),
+            pos2(origin.x + x1, origin.y + a.max.y),
+        );
+        // Solo pintar si la celda intersecta el rect visible.
+        if cell.intersects(ui.clip_rect()) {
+            crate::boxdraw::paint_box(ui.painter(), cell, glyph, color, ppp);
+        }
+    }
+}
+
+/// Arco giratorio para los ítems en curso.
+fn paint_spinner(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32, time: f64) {
+    let start = (time * 6.0) as f32;
+    let n = 14;
+    let pts: Vec<egui::Pos2> = (0..=n)
+        .map(|i| {
+            let a = start + (i as f32 / n as f32) * std::f32::consts::PI * 1.5;
+            center + vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
+}
+
+/// Dibuja los segmentos ya medidos desde `origin` con ancho `w`. Devuelve
+/// `true` si se hizo clic en un trozo de texto (para seleccionar el bloque).
+#[allow(clippy::too_many_arguments)]
+fn paint_structured(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    font: &FontId,
+    laid: &[Laid],
+    origin: egui::Pos2,
+    w: f32,
+    running: bool,
+) -> bool {
+    let mut clicked = false;
+    let time = ui.ctx().input(|i| i.time);
+    let mut y = origin.y;
+    let x = origin.x;
+    for seg in laid {
+        let h = seg.height();
+        let p = ui.painter().clone();
+        match seg {
+            Laid::Section(g) => {
+                p.galley(pos2(x, y), g.clone(), th.muted());
+            }
+            Laid::Grid {
+                cells,
+                cols,
+                cell_w,
+                row_h,
+            } => {
+                let mut ry = y;
+                for (ri, row) in cells.chunks(*cols).enumerate() {
+                    for (ci, (k, v)) in row.iter().enumerate() {
+                        let cx = x + ci as f32 * (cell_w + KV_GAP);
+                        let r = Rect::from_min_size(pos2(cx, ry), vec2(*cell_w, row_h[ri]));
+                        p.rect(
+                            r,
+                            KV_RADIUS,
+                            th.surface2(),
+                            Stroke::new(1.0, th.border()),
+                            StrokeKind::Inside,
+                        );
+                        p.galley(pos2(cx + KV_PAD, ry + KV_PAD), k.clone(), th.muted());
+                        p.galley(
+                            pos2(cx + KV_PAD, ry + KV_PAD + k.size().y + 2.0),
+                            v.clone(),
+                            th.foreground,
+                        );
+                    }
+                    ry += row_h[ri] + KV_GAP;
+                }
+            }
+            Laid::Items(items) => {
+                let mut iy = y;
+                for (status, g) in items {
+                    match status {
+                        ItemStatus::Ok => {
+                            p.text(pos2(x, iy), Align2::LEFT_TOP, "✓", font.clone(), th.success());
+                        }
+                        ItemStatus::Fail => {
+                            p.text(pos2(x, iy), Align2::LEFT_TOP, "✗", font.clone(), th.error());
+                        }
+                        ItemStatus::Progress if running => {
+                            let r = font.size * 0.3;
+                            let cy = iy + g.pos_from_cursor(CCursor::new(0)).center().y;
+                            paint_spinner(&p, pos2(x + r + 1.0, cy), r, th.warning(), time);
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(80));
+                        }
+                        ItemStatus::Progress => {
+                            p.text(pos2(x, iy), Align2::LEFT_TOP, "◐", font.clone(), th.warning());
+                        }
+                    }
+                    p.galley(pos2(x + ITEM_ICON_W, iy), g.clone(), th.foreground);
+                    iy += g.size().y + ITEM_GAP;
+                }
+            }
+            Laid::Warning { title, detail } => {
+                let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                p.rect(
+                    r,
+                    KV_RADIUS,
+                    mix(th.background, th.warning(), 0.12),
+                    Stroke::new(1.0, mix(th.background, th.warning(), 0.35)),
+                    StrokeKind::Inside,
+                );
+                p.galley(pos2(x + WARN_PAD, y + WARN_PAD), title.clone(), th.warning());
+                if let Some(d) = detail {
+                    p.galley(
+                        pos2(x + WARN_PAD, y + WARN_PAD + title.size().y + 4.0),
+                        d.clone(),
+                        th.muted(),
+                    );
+                }
+            }
+            Laid::Text { galley, box_chars } => {
+                let r = Rect::from_min_size(pos2(x, y), galley.size());
+                let label = egui::Label::new(egui::WidgetText::from(galley.clone())).selectable(true);
+                let resp = ui.put(r, label);
+                paint_box_chars(ui, galley, r.min, box_chars);
+                if resp.clicked() {
+                    clicked = true;
+                }
+            }
+        }
+        y += h + CARD_SEP_GAP;
+    }
+    clicked
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_block(
     ui: &mut egui::Ui,
@@ -841,12 +1195,57 @@ fn draw_block(
         + crate::term::display_skip(out_buf.trimmed_lines().len());
 
     let inner_w = card_inner_width(width);
+    let collapsed = is_collapsed(block, live);
+    // ¿Hay estructura? Sólo entonces aparece el botón de la cabecera.
+    let segs = block
+        .cache
+        .as_ref()
+        .map(|c| c.segments.clone())
+        .unwrap_or_default();
+    let has_struct = !collapsed && !out_empty && is_structured(&segs);
+    let toggle_label = if block.raw_view {
+        "Vista estructurada"
+    } else {
+        "Texto original"
+    };
+    let toggle_w = if has_struct {
+        ui.painter()
+            .layout_no_wrap(toggle_label.to_string(), small.clone(), th.muted())
+            .size()
+            .x
+            + TOGGLE_PAD_X * 2.0
+    } else {
+        0.0
+    };
     let reserve = {
         let p = ui.painter();
         status_reserve(&p, small, &status)
+            + if has_struct { toggle_w + TOGGLE_GAP } else { 0.0 }
     };
     let header = card_header(&ctx, ui.painter(), th, font, small, block, inner_w, reserve);
-    let collapsed = is_collapsed(block, live);
+    // Se mide todo antes de reservar el rect: el alto de la tarjeta y el
+    // scroll dependen de ello.
+    let laid: Option<Vec<Laid>> = if has_struct && !block.raw_view {
+        Some(layout_structured(
+            &ctx,
+            ui.painter(),
+            th,
+            font,
+            small,
+            &segs,
+            &out_buf.trimmed_lines()[crate::term::display_skip(out_buf.trimmed_lines().len())..],
+            inner_w,
+            adapt,
+            min_contrast,
+            line_h,
+        ))
+    } else {
+        None
+    };
+    let out_h = laid
+        .as_ref()
+        .map(|l| laid_total_height(l))
+        .unwrap_or_else(|| out_g.size().y);
     let row_h = (font.size * 1.4).max(small.size + 4.0);
     let h = if collapsed {
         // Fila compacta: una linea de texto y 8 px de alto.
@@ -857,10 +1256,11 @@ fn draw_block(
             h += small.size + 3.0;
         }
         if !out_empty {
-            h += CARD_SEP_GAP * 2.0 + 1.0 + out_g.size().y;
+            h += CARD_SEP_GAP * 2.0 + 1.0 + out_h;
         }
         h + CARD_PAD_Y
     };
+    let mut toggled = false;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     // La tarjeta deja 8 px a cada lado dentro del ancho disponible.
     let card = Rect::from_min_max(
@@ -961,6 +1361,31 @@ fn draw_block(
                     DOT_R,
                     col,
                 );
+                sx -= DOT_R * 2.0 + STATUS_GAP;
+            }
+            if has_struct {
+                // Botón a la izquierda del estado: alterna texto original / estructurado.
+                let g = p.layout_no_wrap(toggle_label.to_string(), small.clone(), th.muted());
+                let size = vec2(toggle_w, g.size().y + 4.0);
+                let r = Rect::from_min_size(pos2(sx - TOGGLE_GAP - size.x, y - 2.0), size);
+                let tresp = ui.interact(r, id.with("raw_toggle"), Sense::click());
+                let color = if tresp.hovered() {
+                    p.rect_filled(r, 4.0, th.surface2());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    th.foreground
+                } else {
+                    th.muted()
+                };
+                p.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    toggle_label,
+                    small.clone(),
+                    color,
+                );
+                if tresp.clicked() {
+                    toggled = true;
+                }
             }
             // Fila 2: `> comando`, con el comando bajo el prompt.
             let row2 = y + header.row1.size().y;
@@ -991,6 +1416,13 @@ fn draw_block(
                     Stroke::new(1.0, th.border()),
                 );
                 y += CARD_SEP_GAP + 1.0;
+                if let Some(laid) = &laid {
+                    if paint_structured(ui, th, font, laid, pos2(left, y), right - left, running)
+                        && !toggled
+                    {
+                        events.push(BlockEvent::Select(index));
+                    }
+                } else {
                 let out_rect = Rect::from_min_size(pos2(left, y), out_g.size());
             // ⌘+clic (Ctrl+clic en Windows) abre el enlace bajo el puntero; con
             // el enlace activo la salida no es seleccionable, para que el
@@ -1041,30 +1473,7 @@ fn draw_block(
             let lresp = ui.put(out_rect, label);
             // Pintar caracteres de recuadro/bloque con geometría a celda completa.
             if let Some(cache) = &block.cache {
-                if !cache.box_chars.is_empty() {
-                    let ppp = ui.ctx().pixels_per_point();
-                    // Ancho de un carácter normal (M) para casos de wrap.
-                    let char_w = out_g.pos_from_cursor(CCursor::new(1)).min.x
-                        - out_g.pos_from_cursor(CCursor::new(0)).min.x;
-                    for &(idx, glyph, color) in &cache.box_chars {
-                        let a = out_g.pos_from_cursor(CCursor::new(idx));
-                        let b = out_g.pos_from_cursor(CCursor::new(idx + 1));
-                        // Si el salto de línea hace que x1 salte a la fila siguiente, usamos char_w.
-                        let same_row = (a.min.y - b.min.y).abs() < 0.5;
-                        let x0 = a.min.x;
-                        let x1 = if same_row { b.min.x } else { x0 + char_w.max(1.0) };
-                        let row_top = a.min.y;
-                        let row_bottom = a.max.y;
-                        let cell = Rect::from_min_max(
-                            pos2(out_rect.min.x + x0, out_rect.min.y + row_top),
-                            pos2(out_rect.min.x + x1, out_rect.min.y + row_bottom),
-                        );
-                        // Solo pintar si la celda intersecta el rect visible.
-                        if cell.intersects(ui.clip_rect()) {
-                            crate::boxdraw::paint_box(ui.painter(), cell, glyph, color, ppp);
-                        }
-                    }
-                }
+                paint_box_chars(ui, &out_g, out_rect.min, &cache.box_chars);
             }
             if let Some((range, target)) = &hover_link {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1080,14 +1489,21 @@ fn draw_block(
                     link_opened = true;
                 }
             }
-            if lresp.clicked() && !link_opened {
+            if lresp.clicked() && !link_opened && !toggled {
                 events.push(BlockEvent::Select(index));
             }
+                }
             ui.advance_cursor_after_rect(rect);
             }
         }
 
         }
+    if toggled {
+        // El clic del botón no selecciona el bloque.
+        block.raw_view = !block.raw_view;
+        link_opened = true;
+        ctx.request_repaint();
+    }
     if live.is_none() {
         if resp.clicked() && !link_opened {
             events.push(BlockEvent::Select(index));
@@ -3818,6 +4234,39 @@ mod tests {
         f.finished = Some(f.started);
         f.exit_code = Some(1);
         assert!(!is_collapsed(&f, None));
+    }
+
+    #[test]
+    fn kv_columnas_segun_ancho() {
+        // floor((ancho + 8) / (150 + 8)), mínimo 1.
+        assert_eq!(kv_columns(100.0), 1);
+        assert_eq!(kv_columns(150.0), 1);
+        assert_eq!(kv_columns(307.0), 1);
+        assert_eq!(kv_columns(308.0), 2);
+        assert_eq!(kv_columns(470.0), 3);
+        assert_eq!(kv_columns(790.0), 5);
+    }
+
+    #[test]
+    fn output_job_con_rango_solo_toma_esas_lineas() {
+        let th = crate::theme::by_name("");
+        let font = FontId::monospace(13.0);
+        let line = |s: &str| -> Vec<Cell> {
+            s.chars()
+                .map(|ch| Cell {
+                    ch,
+                    style: Style::default(),
+                })
+                .collect()
+        };
+        let lines = vec![line("uno"), line("dos"), line("tres"), line("cuatro")];
+        let (job, _) = output_job(&lines[1..3], &th, &font, 400.0, false, 1.0, 1.0);
+        assert_eq!(job.text, "dos\ntres");
+        let (job, _) = output_job(&lines[..], &th, &font, 400.0, false, 1.0, 1.0);
+        assert_eq!(job.text, "uno\ndos\ntres\ncuatro");
+        let (job, boxes) = output_job(&lines[3..], &th, &font, 400.0, false, 1.0, 1.0);
+        assert_eq!(job.text, "cuatro");
+        assert!(boxes.is_empty());
     }
 
     #[test]

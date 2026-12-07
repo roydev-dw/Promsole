@@ -33,6 +33,8 @@ pub struct GalleyCache {
     pub osc8_links: Vec<(Range<usize>, String)>,
     /// Caracteres de recuadro/bloque: (índice en el texto del galley, glifo, color original).
     pub box_chars: Vec<(usize, crate::boxdraw::BoxGlyph, Color32)>,
+    /// Segmentos estructurados de las líneas visibles (misma versión del buffer).
+    pub segments: Arc<Vec<crate::structured::Segment>>,
 }
 
 pub struct Block {
@@ -49,6 +51,8 @@ pub struct Block {
     /// (DECSET ?1049h/?1047h/?47h). Se usa para descartar bloques vacíos de
     /// programas fullscreen (claude, vim, htop, etc.) al terminar.
     pub used_alt: bool,
+    /// `true` = texto original en vez de la vista estructurada. No se persiste.
+    pub raw_view: bool,
 }
 
 impl Block {
@@ -64,6 +68,7 @@ impl Block {
             restored: false,
             cache: None,
             used_alt: false,
+            raw_view: false,
         }
     }
 
@@ -96,6 +101,7 @@ impl Block {
             restored: true,
             cache: None,
             used_alt: s.used_alt,
+            raw_view: false,
         }
     }
 }
