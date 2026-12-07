@@ -165,6 +165,13 @@ fn main() -> eframe::Result<()> {
         }
         i += 1;
     }
+    // Depuración: `--run-tab "cmd1 ;; cmd2"` abre una pestaña extra y encola esos
+    // comandos en ella (repetible). La primera pestaña vuelve a ser la activa.
+    let run_tabs: Vec<Vec<String>> = args
+        .windows(2)
+        .filter(|w| w[0] == "--run-tab")
+        .map(|w| w[1].split(" ;; ").map(|c| c.trim().to_string()).collect())
+        .collect();
     let session: model::SavedSession = model::load_json(&model::session_path());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Promsole")
@@ -215,6 +222,16 @@ fn main() -> eframe::Result<()> {
             let mut app = app::App::new(cc, screenshot, run_cmds, debug_picker, settings_scroll);
             if debug_split {
                 app.do_action(app::Action::SplitRight, &cc.egui_ctx);
+            }
+            if !run_tabs.is_empty() {
+                let first = app.active;
+                for cmds in &run_tabs {
+                    app.new_tab(&cc.egui_ctx, None);
+                    if let Some(p) = app.focused_pane() {
+                        p.queued.extend(cmds.iter().cloned());
+                    }
+                }
+                app.active = first;
             }
             if demo_workspace {
                 app.demo_workspace(&cc.egui_ctx);
