@@ -53,6 +53,8 @@ pub struct Block {
     pub used_alt: bool,
     /// `true` = texto original en vez de la vista estructurada. No se persiste.
     pub raw_view: bool,
+    /// Progreso del comando en curso (OSC 9;4). No se persiste.
+    pub progress: Option<crate::term::Progress>,
 }
 
 impl Block {
@@ -69,6 +71,7 @@ impl Block {
             cache: None,
             used_alt: false,
             raw_view: false,
+            progress: None,
         }
     }
 
@@ -102,6 +105,7 @@ impl Block {
             cache: None,
             used_alt: s.used_alt,
             raw_view: false,
+            progress: None,
         }
     }
 }
@@ -379,6 +383,11 @@ impl Pane {
                     }
                 }
                 Title(t) => self.program_title = t,
+                Progress(p) => {
+                    if let Some(b) = &mut self.running {
+                        b.progress = p;
+                    }
+                }
             }
         }
         if !shell.alive {

@@ -267,6 +267,11 @@ impl vte::Perform for Performer<'_> {
                     }
                 }
             }
+            "9" if s(1) == "4" => {
+                if let Some(p) = crate::term::parse_progress(&s(2), &s(3)) {
+                    self.s.markers.push(Marker::Progress(p));
+                }
+            }
             "0" | "2" => self.s.markers.push(Marker::Title(s(1))),
             _ => {}
         }
@@ -344,6 +349,28 @@ mod tests {
     fn carriage_return_overwrites() {
         let st = run(b"echo\x1b]133;C\x0710%\r50%\r\n\x1b[31mred\x1b[0m\n\x1b]133;D;0\x07");
         assert_eq!(st.finished[0].plain_text(), "50%\nred");
+    }
+
+    #[test]
+    fn osc_9_4_progreso() {
+        use crate::term::Progress::*;
+        let st = run(
+            b"\x1b]9;4;1;42\x07\x1b]9;4;2;80\x1b\\\x1b]9;4;3\x07\x1b]9;4;4;10\x07\x1b]9;4;1\x07\x1b]9;4;1;250\x07\x1b]9;4;0\x07\x1b]9;4;9;1\x07\x1b]9;hola\x07",
+        );
+        assert_eq!(
+            st.markers,
+            vec![
+                Marker::Progress(Some(Normal(42))),
+                Marker::Progress(Some(Error(80))),
+                Marker::Progress(Some(Indeterminate)),
+                Marker::Progress(Some(Paused(10))),
+                Marker::Progress(Some(Indeterminate)),
+                Marker::Progress(Some(Normal(100))),
+                Marker::Progress(None),
+            ]
+        );
+        assert_eq!(Normal(42).percent(), Some(42));
+        assert_eq!(Indeterminate.percent(), None);
     }
 
     #[test]

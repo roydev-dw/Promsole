@@ -525,6 +525,47 @@ pub enum Marker {
     AltScreen(bool),
     /// OSC 0/2 – window title set by a program.
     Title(String),
+    /// OSC 9;4 – progreso del comando en curso (`None` = quitar).
+    Progress(Option<Progress>),
+}
+
+/// Progreso informado por OSC 9;4 (ConEmu / Windows Terminal).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Progress {
+    /// Estado 1: avance normal, 0..=100.
+    Normal(u8),
+    /// Estado 2: error, 0..=100.
+    Error(u8),
+    /// Estado 3 (o estado 1 sin porcentaje): sin porcentaje conocido.
+    Indeterminate,
+    /// Estado 4: en pausa, 0..=100.
+    Paused(u8),
+}
+
+impl Progress {
+    /// Porcentaje conocido (0..=100), si lo hay.
+    pub fn percent(self) -> Option<u8> {
+        match self {
+            Progress::Normal(p) | Progress::Error(p) | Progress::Paused(p) => Some(p),
+            Progress::Indeterminate => None,
+        }
+    }
+}
+
+/// Interpreta los parámetros de `OSC 9 ; 4 ; estado ; porcentaje`.
+/// `estado` y `porcentaje` son los textos tras `9;4;`. Devuelve `None` si
+/// la secuencia no es válida; `Some(None)` si pide quitar el progreso.
+pub fn parse_progress(state: &str, pct: &str) -> Option<Option<Progress>> {
+    let state: u8 = state.trim().parse().ok()?;
+    let pct = pct.trim().parse::<u32>().ok().map(|p| p.min(100) as u8);
+    match state {
+        0 => Some(None),
+        1 => Some(Some(pct.map_or(Progress::Indeterminate, Progress::Normal))),
+        2 => Some(Some(Progress::Error(pct.unwrap_or(100)))),
+        3 => Some(Some(Progress::Indeterminate)),
+        4 => Some(Some(pct.map_or(Progress::Indeterminate, Progress::Paused))),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
