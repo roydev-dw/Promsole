@@ -183,14 +183,22 @@ fn search_field_core(
     let th = &app.theme;
     let font = app.ui_font(0.0);
     let p = ui.painter();
-    // Telescope: sin tarjeta, sólo el prompt y una regla inferior.
-    p.text(
-        egui::pos2(rect.left() - 1.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "❯",
-        crate::fonts::mono_bold(app.settings.font_size),
-        th.accent,
-    );
+    if rule {
+        // Telescope: sin tarjeta, sólo el prompt y una regla inferior.
+        p.text(
+            egui::pos2(rect.left() - 1.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "❯",
+            crate::fonts::mono_bold(app.settings.font_size),
+            th.accent,
+        );
+    } else {
+        let rect_icono = Rect::from_center_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y),
+            vec2(crate::icons::GLYPH, crate::icons::GLYPH),
+        );
+        crate::icons::search(p, rect_icono, th.muted());
+    }
     let resp = ui.put(
         rect,
         egui::TextEdit::singleline(text)

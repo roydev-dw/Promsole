@@ -33,8 +33,6 @@ const CARD_RADIUS: f32 = 8.0;
 const CARD_PAD_X: f32 = 18.0;
 /// Alto de la fila plana de un bloque terminado con éxito y sin salida.
 const COLLAPSED_H: f32 = 32.0;
-/// Sangría izquierda de la fila plana respecto del borde de las tarjetas.
-const COLLAPSED_INDENT: f32 = 9.0;
 /// Aire entre la ruta/rama y el comando dentro de la cabecera.
 const HEADER_ROW_GAP: f32 = 8.0;
 /// Separación entre la tarjeta y el pie de sugerencia, y alto de este.
@@ -112,7 +110,7 @@ fn block_status(
     if live.is_some() {
         let secs = block_secs(block, live).unwrap_or(0.0);
         return BlockStatus {
-            icon: Some('●'),
+            icon: None,
             icon_color: th.warning(),
             pulse: true,
             text: format!("en curso · {}", fmt_duration(secs)),
@@ -1510,7 +1508,7 @@ fn paint_hint(
     command: Option<&str>,
     events: &mut Vec<BlockEvent>,
 ) {
-    const PAD: f32 = 12.0;
+    const PAD: f32 = CARD_PAD_X;
     let p = ui.painter().clone();
     let borde = Stroke::new(1.0, mix(th.background, th.foreground, 0.15));
     let r = caja.shrink(0.5);
@@ -1733,8 +1731,8 @@ fn draw_block(
                     p.rect_filled(card, CARD_RADIUS, fill);
                 }
                 let cy = card.center().y;
-                let fila_right = card.right();
-                let mut x = card.left() + COLLAPSED_INDENT;
+                let fila_right = right;
+                let mut x = left;
                 p.text(
                     pos2(x, cy),
                     Align2::LEFT_CENTER,
@@ -4668,6 +4666,10 @@ mod tests {
         assert_eq!(statusline_h(vec2(2.0, 2.0)), 20.0);
         let th = crate::theme::by_name("Dark");
         let mut b = Block::new("ls".into(), "/tmp".into(), String::new());
+        // En curso: sólo el punto que late (sin glifo ● duplicado).
+        let live_buf = OutputBuffer::new();
+        let s = block_status(&b, Some(&live_buf), false, &th);
+        assert!(s.pulse && s.icon.is_none() && s.text.starts_with("en curso · "));
         // Sin terminar: sólo la hora de arranque.
         let s = block_status(&b, None, false, &th);
         assert!(!s.pulse && s.icon.is_none() && s.text.contains(':'));

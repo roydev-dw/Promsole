@@ -35,8 +35,8 @@ const TITLE_INDENT: f32 = 22.0;
 /// Ancho del ícono de rama con su aire, y separación entre elementos de la fila de ruta.
 const BRANCH_ICON_W: f32 = 16.0;
 const PATH_GAP: f32 = 8.0;
-/// Desplazamiento del campo de búsqueda: su `❯` cae sobre el `❯_` de las
-/// tarjetas (CARD_PAD + 7 de centro del ícono - 3 de centro del glifo) y el
+/// Desplazamiento del campo de búsqueda: su lupa cae sobre el `>_` de las
+/// tarjetas (CARD_PAD + 7 de centro del ícono - 3 de centro de la lupa) y el
 /// placeholder (SEARCH_TEXT_X = 18) sobre la columna de los títulos.
 const SEARCH_INDENT: f32 = CARD_PAD + 4.0;
 
@@ -412,7 +412,13 @@ fn closed_submenu(ui: &mut egui::Ui, th: &Theme, list: &[crate::closed_tabs::Clo
         if resp.hovered() {
             ui.painter().rect_filled(rect, 5.0, th.surface2());
         }
-        icons::terminal(ui.painter(), Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(icons::ICON_SIZE, icons::ICON_SIZE)), th.foreground);
+        ui.painter().text(
+            pos2(rect.left() + 16.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            ">_",
+            FontId::monospace(11.0),
+            th.foreground,
+        );
         let tx = rect.left() + 32.0;
         let maxw = rect.right() - 10.0 - tx;
         let title = widgets::truncate_right(ui.painter(), &e.title, FontId::proportional(13.0), th.foreground, maxw);
@@ -550,6 +556,7 @@ fn paint_git_changes(
 
 struct CardFonts {
     title: FontId,
+    icon: FontId,
     path: FontId,
     cmd: FontId,
     title_h: f32,
@@ -661,11 +668,11 @@ fn paint_card(
     // ------------------------------------------------------------- fila 1
     let y1 = y + f.title_h * 0.5;
     let icon_c = if active { th.accent } else { soft };
-    let icon_rect = Rect::from_center_size(pos2(l + 7.0, y1), vec2(icons::ICON_SIZE, icons::ICON_SIZE));
     if is_ws {
+        let icon_rect = Rect::from_center_size(pos2(l + 7.0, y1), vec2(icons::ICON_SIZE, icons::ICON_SIZE));
         icons::layers(&p, icon_rect, icon_c);
     } else {
-        icons::terminal(&p, icon_rect, icon_c);
+        p.text(pos2(l, y1), Align2::LEFT_CENTER, ">_", f.icon.clone(), icon_c);
     }
     let text_x = l + TITLE_INDENT;
 
@@ -740,9 +747,10 @@ fn paint_card(
         if has_changes {
             paint_git_changes(&p, f.path.clone(), th, row.insertions, row.deletions, r, y_rama);
         }
-        let max = (r - text_x - BRANCH_ICON_W - changes_slot).max(20.0);
+        let max = (r - text_x - changes_slot).max(20.0);
         let rama = truncate_right(&p, &row.branch, f.path.clone(), branch_color, max);
-        paint_branch(&p, f.path.clone(), branch_color, &rama, text_x, y_rama);
+        icons::branch(&p, Rect::from_center_size(pos2(l + 7.0, y_rama), vec2(14.0, 14.0)), branch_color);
+        p.text(pos2(text_x, y_rama), Align2::LEFT_CENTER, rama, f.path.clone(), branch_color);
         y += f.path_h;
     }
 
@@ -967,6 +975,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
 
                     let fonts = CardFonts {
                         title: title_font,
+                        icon: app.ui_font(-1.0),
                         path: path_font,
                         cmd: cmd_font,
                         title_h,
