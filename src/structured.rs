@@ -27,6 +27,11 @@ pub enum Segment {
     KeyValues(Vec<(String, String)>),      // tarjetas clave/valor
     Items(Vec<Item>),                      // lista con estado
     Warning { title: String, detail: Vec<String> },
+    /// Aviso de actualización (dos versiones semver separadas por `→` o `->`).
+    /// `text` es la línea recortada (sin el prefijo `npm notice `);
+    /// `command` es el comando sugerido, si aparece entre comillas/backticks
+    /// en la misma línea o en la siguiente (esa línea se consume dentro del Hint).
+    Hint { text: String, command: Option<String> },
     Text(Range<usize>),                    // rango de líneas (índices de entrada) que se pinta tal cual
 }
 
@@ -39,7 +44,7 @@ pub fn is_structured(segs: &[Segment]) -> bool {
 fn is_progress_spinner(ch: char) -> bool {
     matches!(ch,
         '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏' |
-        '◐' | '◓' | '◑' | '◒'
+        '◐' | '◓' | '◑' | '◒' | '◌'
     )
 }
 
@@ -105,8 +110,17 @@ fn is_warning_header(line: &str) -> Option<String> {
 
 /// Comprueba si una línea es clave:valor válida para KeyValues.
 fn parse_key_value(line: &str) -> Option<(String, String)> {
+    parse_key_value_con_vacio(line, false)
+}
+
+/// Igual que `parse_key_value`; con `permitir_vacio` acepta `clave:` sin valor.
+fn parse_key_value_con_vacio(line: &str, permitir_vacio: bool) -> Option<(String, String)> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
+        return None;
+    }
+
+    if es_linea_de_version(trimmed) {
         return None;
     }
 
@@ -140,7 +154,10 @@ fn parse_key_value(line: &str) -> Option<(String, String)> {
             }
 
             // Validaciones de valor
-            if val.is_empty() || val.len() > 60 {
+            if val.len() > 60 {
+                continue;
+            }
+            if val.is_empty() && !(permitir_vacio && sep == ":") {
                 continue;
             }
 
@@ -152,6 +169,101 @@ fn parse_key_value(line: &str) -> Option<(String, String)> {
         }
     }
     best
+}
+
+/// Comprueba si un token es una versión semver (`1.2.3`, `v1.2.3`, `1.2.3-beta.1`).
+fn es_version(token: &str) -> bool {
+    let limpio = token.trim_matches(|c: char| !c.is_alphanumeric());
+    let limpio = limpio.strip_prefix('v').unwrap_or(limpio);
+    let nucleo = limpio.split(|c| c == '-' || c == '+').next().unwrap_or("");
+    let partes: Vec<&str> = nucleo.split('.').collect();
+    partes.len() == 3 && partes.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Comprueba si la línea tiene `versión → versión` (o `->`).
+fn es_linea_de_version(line: &str) -> bool {
+    for flecha in ["→", "->"] {
+        for (idx, _) in line.match_indices(flecha) {
+            let izquierda = line[..idx].split_whitespace().last();
+            let derecha = line[idx + flecha.len()..].split_whitespace().next();
+            if let (Some(i), Some(d)) = (izquierda, derecha) {
+                if es_version(i) && es_version(d) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Quita el prefijo `npm notice ` (npm lo antepone a cada línea del aviso).
+fn quitar_prefijo_npm(line: &str) -> &str {
+    let trimmed = line.trim();
+    match trimmed.strip_prefix("npm notice") {
+        Some(resto) => resto.trim_start(),
+        None => trimmed,
+    }
+}
+
+/// Extrae el primer texto entre comillas dobles o backticks.
+fn extraer_entre_comillas(s: &str) -> Option<String> {
+    for delimitador in ['"', '`'] {
+        if let Some(inicio) = s.find(delimitador) {
+            let resto = &s[inicio + 1..];
+            if let Some(fin) = resto.find(delimitador) {
+                let contenido = resto[..fin].trim();
+                if !contenido.is_empty() {
+                    return Some(contenido.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extrae el comando de la línea siguiente al aviso: `Run "…"`, `Ejecuta "…" para…`
+/// o una línea que es solo un comando (`pnpm self-update`).
+fn comando_en_linea_siguiente(line: &str) -> Option<String> {
+    let texto = quitar_prefijo_npm(line);
+    if texto.is_empty() {
+        return None;
+    }
+    let minuscula = texto.to_lowercase();
+    let primera = minuscula.split_whitespace().next().unwrap_or("");
+    if ["run", "ejecuta", "execute", "use", "usa", "corre"].contains(&primera) {
+        return extraer_entre_comillas(texto);
+    }
+    let sin_prompt = texto.strip_prefix("$ ").unwrap_or(texto);
+    let programa = sin_prompt.split_whitespace().next().unwrap_or("");
+    let programas = ["npm", "pnpm", "yarn", "npx", "bun", "corepack", "brew", "pip", "pip3", "cargo", "rustup", "winget", "sudo", "apt"];
+    if programas.contains(&programa) && !sin_prompt.contains(['"', '`']) && sin_prompt.len() <= 100 {
+        return Some(sin_prompt.to_string());
+    }
+    None
+}
+
+/// Intenta leer un Hint en `lines[i]`; devuelve el segmento y cuántas líneas consume.
+fn parse_hint(lines: &[&str], i: usize) -> Option<(Segment, usize)> {
+    let line = lines[i];
+    if line.trim().is_empty()
+        || starts_with_item_symbol(line).is_some()
+        || is_warning_header(line).is_some()
+    {
+        return None;
+    }
+    let texto = quitar_prefijo_npm(line);
+    if !es_linea_de_version(texto) {
+        return None;
+    }
+    if let Some(comando) = extraer_entre_comillas(texto) {
+        return Some((Segment::Hint { text: texto.to_string(), command: Some(comando) }, 1));
+    }
+    if let Some(siguiente) = lines.get(i + 1) {
+        if let Some(comando) = comando_en_linea_siguiente(siguiente) {
+            return Some((Segment::Hint { text: texto.to_string(), command: Some(comando) }, 2));
+        }
+    }
+    Some((Segment::Hint { text: texto.to_string(), command: None }, 1))
 }
 
 /// Comprueba si una línea es un encabezado de Section.
@@ -192,6 +304,12 @@ pub fn parse(lines: &[&str]) -> Vec<Segment> {
             continue;
         }
 
+        if let Some((hint, consumidas)) = parse_hint(lines, i) {
+            segments.push(hint);
+            i += consumidas;
+            continue;
+        }
+
         // Intentar Section
         if let Some(section_title) = is_section_header(line, next_non_empty_line(lines, i + 1)) {
             segments.push(Segment::Section(section_title));
@@ -203,12 +321,16 @@ pub fn parse(lines: &[&str]) -> Vec<Segment> {
         let mut kv_pairs = Vec::new();
         let mut j = i;
         while j < n {
-            if let Some(kv) = parse_key_value(lines[j]) {
+            if let Some(kv) = parse_key_value_con_vacio(lines[j], !kv_pairs.is_empty()) {
                 kv_pairs.push(kv);
                 j += 1;
             } else {
                 break;
             }
+        }
+        while kv_pairs.last().map_or(false, |(_, v)| v.is_empty()) {
+            kv_pairs.pop();
+            j -= 1;
         }
         if kv_pairs.len() >= 2 {
             segments.push(Segment::KeyValues(kv_pairs));
@@ -266,7 +388,8 @@ pub fn parse(lines: &[&str]) -> Vec<Segment> {
                 is_section_header(l, next_non_empty_line(lines, i + 1)).is_some() ||
                 parse_key_value(l).is_some() ||
                 starts_with_item_symbol(l).is_some() ||
-                is_warning_header(l).is_some()
+                is_warning_header(l).is_some() ||
+                parse_hint(lines, i).is_some()
             );
             // También cortar si la siguiente línea iniciaría KeyValues (necesitamos lookahead de 2)
             if i + 1 < n {
@@ -505,5 +628,95 @@ mod tests {
         let text_segments: Vec<_> = segs.iter().filter(|s| matches!(s, Segment::Text(_))).collect();
         assert_eq!(text_segments.len(), 0);
         assert_eq!(segs.len(), 3);
+    }
+
+    #[test]
+    fn test_valor_vacio_dentro_de_grupo_es_keyvalue() {
+        let input = ["a: 1", "service_key (Mongo):", "b: 2"];
+        let segs = parse(&input);
+        assert_eq!(segs.len(), 1);
+        if let Segment::KeyValues(kv) = &segs[0] {
+            assert_eq!(kv.len(), 3);
+            assert_eq!(kv[1], ("service_key (Mongo)".to_string(), String::new()));
+        } else {
+            panic!("debe ser KeyValues");
+        }
+    }
+
+    #[test]
+    fn test_par_vacio_aislado_no_es_keyvalue() {
+        let segs = parse(&["a: 1", "b:"]);
+        assert!(!segs.iter().any(|s| matches!(s, Segment::KeyValues(_))));
+        let segs = parse(&["a: 1", "b: 2", "c:"]);
+        assert!(matches!(segs[0], Segment::KeyValues(ref kv) if kv.len() == 2));
+    }
+
+    #[test]
+    fn test_hint_una_linea() {
+        let segs = parse(&["pnpm 11.20.0 → 12.26.0 disponible"]);
+        assert_eq!(segs, vec![Segment::Hint { text: "pnpm 11.20.0 → 12.26.0 disponible".into(), command: None }]);
+        let segs = parse(&["Update available 1.2.3 → 1.3.0"]);
+        assert_eq!(segs, vec![Segment::Hint { text: "Update available 1.2.3 → 1.3.0".into(), command: None }]);
+    }
+
+    #[test]
+    fn test_hint_npm_notice_con_comando_en_linea_siguiente() {
+        let input = [
+            "npm notice New minor version of npm available! 10.1.0 -> 10.8.0",
+            "npm notice Run \"npm install -g npm@10.8.0\" to update",
+        ];
+        let segs = parse(&input);
+        assert_eq!(segs, vec![Segment::Hint {
+            text: "New minor version of npm available! 10.1.0 -> 10.8.0".into(),
+            command: Some("npm install -g npm@10.8.0".into()),
+        }]);
+    }
+
+    #[test]
+    fn test_hint_comando_en_la_misma_linea() {
+        let segs = parse(&["Update 1.0.0 -> 1.1.0, Run `foo upgrade` now"]);
+        assert!(matches!(&segs[0], Segment::Hint { command: Some(c), .. } if c == "foo upgrade"));
+    }
+
+    #[test]
+    fn test_hint_ejecuta_y_linea_solo_comando() {
+        let segs = parse(&["pnpm 11.20.0 → 12.26.0 disponible", "Ejecuta \"pnpm self-update\" para actualizar"]);
+        assert_eq!(segs.len(), 1);
+        assert!(matches!(&segs[0], Segment::Hint { command: Some(c), .. } if c == "pnpm self-update"));
+        let segs = parse(&["pnpm 11.20.0 → 12.26.0 disponible", "pnpm self-update"]);
+        assert_eq!(segs.len(), 1);
+        assert!(matches!(&segs[0], Segment::Hint { command: Some(c), .. } if c == "pnpm self-update"));
+    }
+
+    #[test]
+    fn test_salida_completa_demo_estructurado() {
+        let input = [
+            "CONFIGURACIÓN",
+            "Puerto de dev: 5182",
+            "Puerto de preview: 4329",
+            "Prefijo de Tailwind: sms",
+            "service_key (Mongo):",
+            "loadingStage (Mongo): 2 (por defecto)",
+            "",
+            "RESULTADO",
+            "✓ Archivos creados en ../haddacloud-mfe-cli/haddacloud-mfe-sms",
+            "✓ Configuración de Mongo → docs/mongo-config.json",
+            "✓ Manifiestos de Kubernetes → docs/k8s (dev y prod)",
+            "◌ Instalando dependencias con pnpm · +49 packages",
+            "",
+            "⚠ service_key está vacío",
+            "  Complétalo en docs/mongo-config.json antes de guardar el documento en Mongo.",
+            "",
+            "pnpm 11.20.0 → 12.26.0 disponible",
+            "Ejecuta \"pnpm self-update\" para actualizar",
+        ];
+        let segs = parse(&input);
+        assert_eq!(segs.len(), 6);
+        assert!(matches!(segs[0], Segment::Section(ref s) if s == "CONFIGURACIÓN"));
+        assert!(matches!(segs[1], Segment::KeyValues(ref kv) if kv.len() == 5 && kv[3].1.is_empty()));
+        assert!(matches!(segs[2], Segment::Section(ref s) if s == "RESULTADO"));
+        assert!(matches!(segs[3], Segment::Items(ref it) if it.len() == 4 && it[3].status == ItemStatus::Progress));
+        assert!(matches!(segs[4], Segment::Warning { ref detail, .. } if detail.len() == 1));
+        assert!(matches!(&segs[5], Segment::Hint { command: Some(c), .. } if c == "pnpm self-update"));
     }
 }
