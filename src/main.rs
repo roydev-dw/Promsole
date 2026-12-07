@@ -26,6 +26,7 @@ mod shell;
 mod settings_page;
 mod sidebar;
 mod stream;
+mod structured;
 mod tabstrip;
 mod term;
 mod theme;
