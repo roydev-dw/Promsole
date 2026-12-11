@@ -44,7 +44,10 @@ const TEXT_X: f32 = widgets::FLOAT_TEXT_X;
 /// todo el ancho de la lista) y sin caret de selección.
 fn row(ui: &mut egui::Ui, app: &App, r: Rect, selected: bool) -> (Rect, egui::Response) {
     let resp = ui.allocate_rect(r, Sense::click());
-    widgets::float_row_bg(ui.painter(), &app.theme, r, selected, resp.hovered());
+    widgets::float_row_bg(
+        ui.painter(), &app.theme, r, selected,
+        resp.hovered() && crate::listnav::hover_armed(ui.ctx()),
+    );
     (r, resp)
 }
 
@@ -123,6 +126,7 @@ pub(crate) fn picker_backdrop(app: &App, ctx: &egui::Context) -> bool {
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    crate::listnav::track_pointer(ctx, overlay_key(app));
     match &app.overlay {
         Overlay::None => {}
         Overlay::Palette { .. } => palette(app, ctx),
@@ -137,6 +141,20 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         _ => {}
     }
     crate::context::pickers(app, ctx);
+}
+
+/// Identifica el flotante abierto (y, en los selectores, cuándo se abrió) para
+/// desarmar el resaltado por puntero al abrir uno nuevo.
+fn overlay_key(app: &App) -> u64 {
+    if matches!(app.overlay, Overlay::None) {
+        return 0;
+    }
+    let tag = format!("{:?}", std::mem::discriminant(&app.overlay));
+    let mut h: u64 = 1469598103934665603;
+    for b in tag.bytes().chain(app.picker_opened_frame.to_le_bytes()) {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    h | 1
 }
 
 fn palette(app: &mut App, ctx: &egui::Context) {
@@ -162,23 +180,12 @@ fn palette(app: &mut App, ctx: &egui::Context) {
         .collect();
     items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let n = items.len();
-    let (up, down, enter, esc) = ctx.input_mut(|i| {
-        (
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::Escape),
-        )
-    });
-    if up && *selected > 0 {
-        *selected -= 1;
+    let nav = crate::listnav::read(ctx, query.is_empty());
+    if nav.step.is_some() {
+        crate::listnav::disarm_hover(ctx);
     }
-    if down && *selected + 1 < n {
-        *selected += 1;
-    }
-    if *selected >= n {
-        *selected = n.saturating_sub(1);
-    }
+    *selected = nav.apply(*selected, n, crate::listnav::page_rows(ctx));
+    let (enter, esc, moved) = (nav.choose, nav.esc, nav.step.is_some());
     let mut run: Option<Action> = None;
     if enter {
         run = items.get(*selected).map(|&(_, i)| ACTIONS[i].action);
@@ -194,7 +201,6 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     let sel = *selected;
     let mut clicked: Option<Action> = None;
     let mut q = query.clone();
-    let moved = up || down;
     let a: &App = app;
     egui::Area::new(Id::new("palette"))
         .order(egui::Order::Foreground)
@@ -222,18 +228,18 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                             }
                             if !act.keys.is_empty() {
                                 let keys = crate::widgets::shortcut_label(act.keys);
-                                let kw = ui.painter().layout_no_wrap(keys.to_string(), a.ui_font(-1.0), th.faint()).size().x;
+                                let kw = ui.painter().layout_no_wrap(keys.to_string(), a.ui_font(-1.0), th.muted()).size().x;
                                 let max_text = rr.width() - kw - 24.0;
                                 let shown = if ui.painter().layout_no_wrap(act.name.to_string(), a.ui_font(0.0), th.foreground).size().x > max_text {
                                     crate::widgets::truncate_left(ui.painter(), act.name, a.ui_font(0.0), th.foreground, max_text)
                                 } else { act.name.to_string() };
                                 paint_matched(ui, a, rr.left() + TEXT_X, rr.center().y, &shown, &q, th.foreground);
                                 ui.painter().text(
-                                    rr.right_center() - vec2(10.0, 0.0),
+                                    rr.right_center() - vec2(widgets::FLOAT_INNER_PAD_X, 0.0),
                                     Align2::RIGHT_CENTER,
                                     &keys,
                                     a.ui_font(-1.0),
-                                    th.faint(),
+                                    th.muted(),
                                 );
                             } else {
                                 paint_matched(ui, a, rr.left() + TEXT_X, rr.center().y, act.name, &q, th.foreground);
@@ -356,16 +362,16 @@ fn history_menu(app: &mut App, ctx: &egui::Context) {
                                 Some(_) => th.error(),
                                 None => th.faint(),
                             };
-                            ui.painter().circle_filled(rect.left_center() + vec2(TEXT_X, 0.0), 3.0, dot);
+                            ui.painter().circle_filled(rect.left_center() + vec2(widgets::FLOAT_ICON_CX, 0.0), 3.0, dot);
                             let line = e.command.replace('\n', " ⏎ ");
                             let g = ui.painter().layout_no_wrap(line, a.font(), th.foreground);
-                            let right_w = 170.0;
+                            let right_w = 170.0 + widgets::FLOAT_INNER_PAD_X;
                             let clip = Rect::from_min_max(
-                                Pos2::new(rect.left() + TEXT_X + 10.0, rect.top()),
+                                Pos2::new(rect.left() + TEXT_X, rect.top()),
                                 Pos2::new(rect.right() - right_w, rect.bottom()),
                             );
                             ui.painter().with_clip_rect(clip).galley(
-                                Pos2::new(rect.left() + TEXT_X + 10.0, rect.center().y - g.size().y / 2.0),
+                                Pos2::new(rect.left() + TEXT_X, rect.center().y - g.size().y / 2.0),
                                 g,
                                 th.foreground,
                             );
@@ -378,7 +384,7 @@ fn history_menu(app: &mut App, ctx: &egui::Context) {
                             };
                             let right = if e.cwd.is_empty() { when } else { format!("{}  {}", short_path(&e.cwd), when) };
                             ui.painter().with_clip_rect(rect).text(
-                                rect.right_center() - vec2(8.0, 0.0),
+                                rect.right_center() - vec2(widgets::FLOAT_INNER_PAD_X, 0.0),
                                 Align2::RIGHT_CENTER,
                                 right,
                                 a.ui_font(-2.0),
@@ -518,21 +524,13 @@ fn themes(app: &mut App, ctx: &egui::Context) {
         selected = filtered.len() - 1;
     }
 
-    let (up, down, enter, esc) = ctx.input_mut(|i| {
-        (
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::Escape),
-        )
-    });
+    let nav = crate::listnav::read(ctx, query.is_empty());
+    let (enter, esc) = (nav.choose, nav.esc);
     let before = selected;
-    if up && selected > 0 {
-        selected -= 1;
+    if nav.step.is_some() {
+        crate::listnav::disarm_hover(ctx);
     }
-    if down && selected + 1 < filtered.len() {
-        selected += 1;
-    }
+    selected = nav.apply(selected, filtered.len(), crate::listnav::page_rows(ctx));
     let moved = selected != before && !filtered.is_empty();
     if moved {
         app.preview_theme(filtered[selected].name, ctx);
@@ -597,7 +595,7 @@ fn themes(app: &mut App, ctx: &egui::Context) {
                             );
                             if t.name == th.name {
                                 ui.painter().text(
-                                    rr.right_center() - vec2(8.0, 0.0),
+                                    rr.right_center() - vec2(widgets::FLOAT_INNER_PAD_X, 0.0),
                                     Align2::RIGHT_CENTER, "●", a.ui_font(0.0), th.ansi[2],
                                 );
                             }
@@ -621,7 +619,7 @@ fn themes(app: &mut App, ctx: &egui::Context) {
                 let p = ui.painter();
                 let pad = widgets::FLOAT_INNER_PAD_X;
                 let sample = Rect::from_min_size(
-                    Pos2::new(prev.left() + pad, prev.top() + widgets::FLOAT_INNER_PAD_Y),
+                    Pos2::new(prev.left() + pad, prev.top()),
                     vec2(prev.width() - 2.0 * pad, (prev.height() - 2.0 * pad).min(96.0)),
                 );
                 p.rect_filled(sample, 0.0, t.background);
@@ -677,8 +675,11 @@ fn rename(app: &mut App, ctx: &egui::Context) {
     let index = *index;
     let mut t = text.clone();
     let screen = ctx.content_rect();
-    let (enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
-    let width = 340.0_f32.min(screen.width() - 24.0);
+    let (enter, esc) = ctx.input_mut(|i| (
+        i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+        i.consume_key(Modifiers::NONE, Key::Escape),
+    ));
+    let width = 420.0_f32.min(screen.width() - 24.0);
     let height = widgets::float_form_h(ctx, app);
     let x = screen.center().x - width / 2.0;
     let y = screen.top() + screen.height() * 0.22;
@@ -702,19 +703,13 @@ fn rename(app: &mut App, ctx: &egui::Context) {
                 Pos2::new(outer.left() + pad, search_top),
                 Pos2::new(outer.right() - pad, search_top + widgets::float_prompt_box_h(ctx, a)),
             );
-            widgets::hsep(
-                ui.painter(),
-                outer.left() + pad,
-                outer.right() - pad,
-                search.bottom() + 0.5,
-                &th,
-            );
+            // Una sola regla: la del pie (sin otra pegada bajo el campo).
             let foot_top = outer.bottom() - pad - widgets::float_footer_h(ctx, a);
             let foot = Rect::from_min_max(
                 Pos2::new(outer.left() + pad, foot_top),
                 Pos2::new(outer.right() - pad, outer.bottom() - pad),
             );
-            widgets::float_footer(ui, a, foot, "Enter guardar · vacío restablece · Esc cancelar");
+            widgets::float_footer(ui, a, foot, "", &["↵/⇥ guardar · vacío restablece · esc cancelar", "↵ guardar · esc cancelar"]);
             picker_prompt(a, ui, search, &mut t, "Nombre de la pestaña…", Id::new("rename_tab"));
         });
     if let Overlay::RenameTab { text, .. } = &mut app.overlay {
@@ -738,8 +733,11 @@ fn rename_workspace(app: &mut App, ctx: &egui::Context) {
     let index = *index;
     let mut t = text.clone();
     let screen = ctx.content_rect();
-    let (enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
-    let width = 340.0_f32.min(screen.width() - 24.0);
+    let (enter, esc) = ctx.input_mut(|i| (
+        i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+        i.consume_key(Modifiers::NONE, Key::Escape),
+    ));
+    let width = 420.0_f32.min(screen.width() - 24.0);
     let height = widgets::float_form_h(ctx, app);
     let x = screen.center().x - width / 2.0;
     let y = screen.top() + screen.height() * 0.22;
@@ -762,19 +760,13 @@ fn rename_workspace(app: &mut App, ctx: &egui::Context) {
                 Pos2::new(outer.left() + pad, search_top),
                 Pos2::new(outer.right() - pad, search_top + widgets::float_prompt_box_h(ctx, a)),
             );
-            widgets::hsep(
-                ui.painter(),
-                outer.left() + pad,
-                outer.right() - pad,
-                search.bottom() + 0.5,
-                &th,
-            );
+            // Una sola regla: la del pie (sin otra pegada bajo el campo).
             let foot_top = outer.bottom() - pad - widgets::float_footer_h(ctx, a);
             let foot = Rect::from_min_max(
                 Pos2::new(outer.left() + pad, foot_top),
                 Pos2::new(outer.right() - pad, outer.bottom() - pad),
             );
-            widgets::float_footer(ui, a, foot, "Enter guardar · vacío restablece · Esc cancelar");
+            widgets::float_footer(ui, a, foot, "", &["↵/⇥ guardar · vacío restablece · esc cancelar", "↵ guardar · esc cancelar"]);
             picker_prompt(
                 a, ui, search, &mut t, "Nombre del workspace…", Id::new("rename_workspace_input"),
             );

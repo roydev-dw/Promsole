@@ -21,6 +21,8 @@ use crate::widgets;
 struct Keys {
     enter: bool,
     esc: bool,
+    /// Movimiento neto del foco entre botones: -1 izquierda, +1 derecha.
+    step: i32,
 }
 
 fn keys_id() -> Id {
@@ -79,7 +81,13 @@ fn armed(s: &Shown, now: Instant) -> (bool, bool) {
 
 /// Decisión del cuadro. Rechazar (clic o Esc) es inmediato; Permitir y
 /// Permitir los N solo cuentan con el cuadro ya armado.
-fn decide(clicked: Option<Choice>, keys: Keys, allow_armed: bool, all_armed: bool) -> Option<Choice> {
+fn decide(
+    clicked: Option<Choice>,
+    keys: Keys,
+    focus: Choice,
+    allow_armed: bool,
+    all_armed: bool,
+) -> Option<Choice> {
     match clicked {
         Some(Choice::Reject) => return Some(Choice::Reject),
         Some(Choice::Allow) if allow_armed => return Some(Choice::Allow),
@@ -88,11 +96,31 @@ fn decide(clicked: Option<Choice>, keys: Keys, allow_armed: bool, all_armed: boo
     }
     if keys.esc {
         Some(Choice::Reject)
-    } else if keys.enter && allow_armed {
-        Some(Choice::Allow)
+    } else if keys.enter {
+        // Enter acepta el botón enfocado (por defecto, Permitir), con las
+        // mismas esperas que el clic.
+        match focus {
+            Choice::Reject => Some(Choice::Reject),
+            Choice::Allow if allow_armed => Some(Choice::Allow),
+            Choice::AllowAll if all_armed => Some(Choice::AllowAll),
+            _ => None,
+        }
     } else {
         None
     }
+}
+
+/// Mueve el foco entre los botones (en el orden en que se dibujan, de izquierda
+/// a derecha) con ciclo. Si `cur` no está entre ellos, vuelve a `fallback`.
+fn move_focus(order: &[Choice], cur: Choice, step: i32, fallback: Choice) -> Choice {
+    let Some(pos) = order.iter().position(|c| *c == cur) else { return fallback };
+    let n = order.len() as i32;
+    order[(pos as i32 + step).rem_euclid(n) as usize]
+}
+
+/// Foco guardado entre cuadros: `(seq del pedido, botón)`.
+fn focus_id() -> Id {
+    Id::new("approval_focus")
 }
 
 /// Líneas del comando (`\n`), contando una última vacía si termina en `\n`.
@@ -177,8 +205,12 @@ pub fn capture_keys(app: &App, ctx: &egui::Context) {
                     match key {
                         Key::Enter => k.enter = true,
                         Key::Escape => k.esc = true,
+                        Key::ArrowLeft | Key::ArrowUp => k.step -= 1,
+                        Key::ArrowRight | Key::ArrowDown | Key::Tab => k.step += 1,
                         _ => {}
                     }
+                } else if *key == Key::Tab && modifiers.shift && !modifiers.command && !modifiers.ctrl && !modifiers.alt {
+                    k.step -= 1;
                 }
             }
         }
@@ -337,6 +369,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
     buttons.push(Button { label: "Rechazar".into(), key: Some("Esc"), choice: Choice::Reject, primary: false });
     buttons.push(Button { label: "Permitir".into(), key: Some("Enter"), choice: Choice::Allow, primary: true });
+    let order: Vec<Choice> = buttons.iter().map(|b| b.choice).collect();
+    let mut focus = match ctx.data(|d| d.get_temp::<(u64, Choice)>(focus_id())) {
+        Some((s, c)) if s == seq => c,
+        _ => Choice::Allow,
+    };
+    if keys.step != 0 {
+        focus = move_focus(&order, focus, keys.step.signum(), Choice::Allow);
+    } else if !order.contains(&focus) {
+        focus = Choice::Allow;
+    }
+    ctx.data_mut(|d| d.insert_temp(focus_id(), (seq, focus)));
     let btn_h = ctx.fonts_mut(|f| f.layout_no_wrap("M".into(), body.clone(), Color32::WHITE).size().y) + 2.0 * BTN_PAD_Y;
 
     let block_total = if has_block { BLOCK_GAP + block_h + more_h } else { 0.0 };
@@ -372,7 +415,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Pos2::new(outer.right() - pad, outer.top() + pad + widgets::float_header_h(ui.ctx(), a)),
             );
             widgets::float_panel(ui.painter(), &th, outer);
-            widgets::float_header(ui, a, header, "Control remoto", counter.as_deref(), None);
+            // Este cuadro no tiene filas: el título y el contador se alinean con el
+            // contenido (borde del panel + padding), no con el padding de fila.
+            let label_row = header.expand2(vec2(widgets::FLOAT_INNER_PAD_X, 0.0));
+            widgets::float_header(ui, a, label_row, "Control remoto", counter.as_deref(), None);
             widgets::hsep(ui.painter(), header.left(), header.right(), header.bottom() + 0.5, &th);
             // Contenido bajo la cabecera (su ancho es el de la zona útil del panel).
             let inner = Rect::from_min_max(
@@ -471,6 +517,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 };
                 p.rect_filled(r, 5.0, fill);
                 p.rect_stroke(r, 5.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
+                if b.choice == focus {
+                    // Anillo de foco por fuera del botón.
+                    p.rect_stroke(
+                        r.expand(2.0), 6.5,
+                        Stroke::new(1.5, theme::mix(th.border(), th.foreground, 0.7)),
+                        StrokeKind::Outside,
+                    );
+                }
                 let tx = r.left() + BTN_PAD_X;
                 let label_r = p.text(Pos2::new(tx, r.center().y), Align2::LEFT_CENTER, &b.label, body.clone(), fg);
                 if let Some(k) = b.key {
@@ -501,7 +555,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         ctx.request_repaint_after(ARM_DELAY.saturating_sub(now.saturating_duration_since(since)));
     }
 
-    let choice = decide(chosen, keys, allow_armed, all_armed);
+    let choice = decide(chosen, keys, focus, allow_armed, all_armed);
     match choice {
         Some(Choice::Allow) => app.approve_current(ctx),
         Some(Choice::Reject) => app.reject_current(),
@@ -630,17 +684,42 @@ mod tests {
 
     #[test]
     fn decide_ignores_allow_until_armed() {
-        let enter = Keys { enter: true, esc: false };
-        let esc = Keys { enter: false, esc: true };
+        let enter = Keys { enter: true, ..Keys::default() };
+        let esc = Keys { esc: true, ..Keys::default() };
         let none = Keys::default();
-        assert_eq!(decide(None, enter, false, false), None);
-        assert_eq!(decide(Some(Choice::Allow), none, false, false), None);
-        assert_eq!(decide(Some(Choice::AllowAll), none, true, false), None);
-        assert_eq!(decide(None, esc, false, false), Some(Choice::Reject));
-        assert_eq!(decide(Some(Choice::Reject), none, false, false), Some(Choice::Reject));
-        assert_eq!(decide(None, enter, true, false), Some(Choice::Allow));
-        assert_eq!(decide(Some(Choice::Allow), none, true, true), Some(Choice::Allow));
-        assert_eq!(decide(Some(Choice::AllowAll), none, true, true), Some(Choice::AllowAll));
+        assert_eq!(decide(None, enter, Choice::Allow, false, false), None);
+        assert_eq!(decide(Some(Choice::Allow), none, Choice::Allow, false, false), None);
+        assert_eq!(decide(Some(Choice::AllowAll), none, Choice::Allow, true, false), None);
+        assert_eq!(decide(None, esc, Choice::Allow, false, false), Some(Choice::Reject));
+        assert_eq!(decide(Some(Choice::Reject), none, Choice::Allow, false, false), Some(Choice::Reject));
+        assert_eq!(decide(None, enter, Choice::Allow, true, false), Some(Choice::Allow));
+        assert_eq!(decide(Some(Choice::Allow), none, Choice::Allow, true, true), Some(Choice::Allow));
+        assert_eq!(decide(Some(Choice::AllowAll), none, Choice::Allow, true, true), Some(Choice::AllowAll));
+    }
+
+    #[test]
+    fn enter_acepta_el_boton_enfocado() {
+        let enter = Keys { enter: true, ..Keys::default() };
+        // Rechazar enfocado: Enter rechaza al instante, aunque no esté armado.
+        assert_eq!(decide(None, enter, Choice::Reject, false, false), Some(Choice::Reject));
+        // «Permitir los N» enfocado espera a su propio armado.
+        assert_eq!(decide(None, enter, Choice::AllowAll, true, false), None);
+        assert_eq!(decide(None, enter, Choice::AllowAll, true, true), Some(Choice::AllowAll));
+        // Esc siempre rechaza, sin importar el foco.
+        let esc = Keys { esc: true, ..Keys::default() };
+        assert_eq!(decide(None, esc, Choice::AllowAll, true, true), Some(Choice::Reject));
+    }
+
+    #[test]
+    fn el_foco_da_la_vuelta_entre_botones() {
+        let order = [Choice::AllowAll, Choice::Reject, Choice::Allow];
+        assert_eq!(move_focus(&order, Choice::Allow, 1, Choice::Allow), Choice::AllowAll);
+        assert_eq!(move_focus(&order, Choice::AllowAll, -1, Choice::Allow), Choice::Allow);
+        assert_eq!(move_focus(&order, Choice::Allow, -1, Choice::Allow), Choice::Reject);
+        let two = [Choice::Reject, Choice::Allow];
+        assert_eq!(move_focus(&two, Choice::Allow, 1, Choice::Allow), Choice::Reject);
+        // Un foco que ya no existe vuelve al valor por defecto.
+        assert_eq!(move_focus(&two, Choice::AllowAll, 1, Choice::Allow), Choice::Allow);
     }
 
     #[test]

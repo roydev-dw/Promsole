@@ -2375,7 +2375,9 @@ impl App {
             ) {
                 exited_panes.push(pid);
             }
-            for b in &p.blocks[before..] {
+            // `clear` (ejecutado desde la cola dentro de `pump`) puede haber
+            // vaciado los bloques: `before` ya no sería un índice válido.
+            for b in &p.blocks[before.min(p.blocks.len())..] {
                 if let Some(code) = b.exit_code {
                     finished.push((b.command.clone(), code));
                     finished_panes.push(pid);

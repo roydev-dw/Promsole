@@ -4104,6 +4104,14 @@ fn input_area(
         let ctx = ui.ctx().clone();
         let mut run: Option<String> = None;
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        // Historial y autocompletado: mismas teclas extra que el resto de
+        // flotantes (Re Pág, Ctrl+P/N, Shift+Tab, Cmd+↑/↓, Inicio/Fin).
+        let list_mode = matches!(app.overlay, Overlay::History { .. } | Overlay::Completions { .. });
+        let extra_step = if list_mode {
+            crate::listnav::read_extra(&ctx, app.panes[&id].input.is_empty())
+        } else {
+            None
+        };
         let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
         let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -4122,22 +4130,26 @@ fn input_area(
         match &mut app.overlay {
             Overlay::History { selected, .. } => {
                 let n = app.history.search(&input_now, app.settings.import_shell_history).len();
-                if up && *selected + 1 < n {
-                    *selected += 1;
-                }
-                let mut close = esc;
-                if down {
-                    if *selected == 0 {
-                        close = true;
-                    } else {
-                        *selected -= 1;
-                    }
+                let step = extra_step.or(if up {
+                    Some(crate::listnav::Step::Up)
+                } else if down {
+                    Some(crate::listnav::Step::Down)
+                } else {
+                    None
+                });
+                if let Some(step) = step {
+                    // Lo más nuevo (selected = 0) está abajo: se invierte el
+                    // índice para que ↑ suba en pantalla.
+                    let page = crate::listnav::page_rows(&ctx);
+                    crate::listnav::disarm_hover(&ctx);
+                    let visual = n.saturating_sub(1).saturating_sub(*selected);
+                    let visual = crate::listnav::step_selection(visual, n, step, page);
+                    *selected = n.saturating_sub(1).saturating_sub(visual);
                 }
                 let sel = *selected;
-                if close {
+                if esc {
                     app.overlay = Overlay::None;
-                }
-                if enter || tab {
+                } else if enter || tab {
                     if let Some(e) = app.history.search(&input_now, app.settings.import_shell_history).get(sel) {
                         let c = e.command.clone();
                         app.panes.get_mut(&id).unwrap().input = c;
@@ -4151,15 +4163,22 @@ fn input_area(
                 selected,
                 replace_from,
             } => {
-                if up && *selected > 0 {
-                    *selected -= 1;
-                }
-                if down || tab {
-                    *selected = (*selected + 1) % items.len().max(1);
+                let step = extra_step.or(if up {
+                    Some(crate::listnav::Step::Up)
+                } else if down {
+                    Some(crate::listnav::Step::Down)
+                } else {
+                    None
+                });
+                if let Some(step) = step {
+                    crate::listnav::disarm_hover(&ctx);
+                    *selected = crate::listnav::step_selection(
+                        *selected, items.len(), step, crate::listnav::page_rows(&ctx),
+                    );
                 }
                 if esc {
                     app.overlay = Overlay::None;
-                } else if enter {
+                } else if enter || tab {
                     if let Some(item) = items.get(*selected).cloned() {
                         let from = *replace_from;
                         let p = app.panes.get_mut(&id).unwrap();

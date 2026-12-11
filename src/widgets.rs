@@ -259,9 +259,24 @@ pub fn float_shadow(p: &egui::Painter, rect: Rect, radius: f32) {
 // ------------------------------- métrica compartida de los flotantes
 // Valores en píxeles lógicos. Todos los flotantes (Node, Directorios, Ramas,
 // paleta, historial, autocompletado, temas y renombrar) usan estas constantes.
+//
+// REGLA DE COLUMNAS (medidas desde el borde izquierdo de una fila):
+//   · 10 px (`FLOAT_INNER_PAD_X`): padding interior. El título de la cabecera,
+//     el texto del pie y la etiqueta «Vista previa» arrancan aquí; el contador
+//     de la cabecera y los atajos de las filas terminan 10 px antes del borde
+//     derecho.
+//   · 17 px (`FLOAT_ICON_CX`): centro de la columna del icono (carpeta, rama,
+//     punto de estado…) y de la lupa del buscador.
+//   · 32 px (`FLOAT_TEXT_X`): arranque del texto de las filas y del texto /
+//     placeholder del buscador. Las listas sin iconos también usan 32 px, así
+//     el texto de las filas y el del buscador quedan en la misma vertical.
 
 /// Padding del panel: aire entre su borde y el contenido.
-pub const FLOAT_PAD: f32 = 10.0;
+pub const FLOAT_PAD: f32 = 12.0;
+/// Margen entre las filas y el separador vertical de la vista previa (la barra
+/// de scroll cabe dentro de él) y padding de la vista previa tras el separador.
+pub const FLOAT_COL_GAP: f32 = 8.0;
+pub const FLOAT_PREVIEW_PAD: f32 = 12.0;
 /// Separación entre las secciones del panel (cabecera, buscador, lista, pie).
 pub const FLOAT_GAP: f32 = 8.0;
 /// Distancia mínima del panel a la statusline / al input.
@@ -397,7 +412,7 @@ pub fn float_labels_width(ctx: &egui::Context, app: &App, left: &str, right: &st
                 .size().x
         })
     };
-    width(left) + width(right) + FLOAT_GAP + 2.0 * FLOAT_PAD
+    width(left) + width(right) + FLOAT_GAP + 2.0 * FLOAT_PAD + 2.0 * FLOAT_INNER_PAD_X
 }
 
 /// Alto de la etiqueta pequeña de una columna («Vista previa»).
@@ -438,10 +453,10 @@ pub fn float_header(
     let count = count.filter(|t| !t.is_empty());
     let note = note.filter(|t| !t.is_empty());
     let right_w = float_header_labels_w(p, &small, count, note);
-    let title_max = float_header_title_max(rect.width(), right_w);
+    let title_max = float_header_title_max(rect.width() - 2.0 * FLOAT_INNER_PAD_X, right_w);
     let shown = truncate_right(p, title, small.clone(), muted, title_max);
     let cy = rect.center().y;
-    let mut x = rect.right();
+    let mut x = rect.right() - FLOAT_INNER_PAD_X;
     if let Some(c) = count {
         p.text(Pos2::new(x, cy), Align2::RIGHT_CENTER, c, small.clone(), muted);
         x -= p.layout_no_wrap(c.to_string(), small.clone(), muted).size().x;
@@ -453,7 +468,7 @@ pub fn float_header(
         p.text(Pos2::new(x, cy), Align2::RIGHT_CENTER, n, small.clone(), muted);
     }
     p.text(
-        Pos2::new(rect.left(), cy),
+        Pos2::new(rect.left() + FLOAT_INNER_PAD_X, cy),
         Align2::LEFT_CENTER,
         shown,
         small,
@@ -462,22 +477,58 @@ pub fn float_header(
     right_w
 }
 
-/// Fila del pie del panel: texto apagado sobre una regla superior de 1 px.
-pub fn float_footer(ui: &egui::Ui, app: &App, rect: Rect, text: &str) {
-    if text.trim().is_empty() {
-        return;
-    }
+/// Fila del pie del panel: regla superior de 1 px, `left` a la izquierda
+/// (p. ej. «↓ 8 más») y a la derecha la primera ayuda de `help` que quepa sin
+/// pisar a `left`. Todo en tono apagado.
+pub fn float_footer(ui: &egui::Ui, app: &App, rect: Rect, left: &str, help: &[&str]) {
     let p = ui.painter();
     let th = &app.theme;
+    let font = app.ui_font(-1.0);
+    let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), th.muted()).size().x;
+    let avail = rect.width() - 2.0 * FLOAT_INNER_PAD_X;
+    let left_w = if left.is_empty() { 0.0 } else { width(left) + 2.0 * FLOAT_GAP };
+    let right = help.iter().copied().find(|h| width(h) + left_w <= avail);
+    if left.is_empty() && right.is_none() {
+        return;
+    }
     hsep(p, rect.left(), rect.right(), rect.top() + 0.5, th);
-    p.text(
-        Pos2::new(rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        app.ui_font(-1.0),
-        th.muted(),
-    );
+    if !left.is_empty() {
+        p.text(
+            Pos2::new(rect.left() + FLOAT_INNER_PAD_X, rect.center().y),
+            Align2::LEFT_CENTER,
+            left,
+            font.clone(),
+            th.muted(),
+        );
+    }
+    if let Some(r) = right {
+        p.text(
+            Pos2::new(rect.right() - FLOAT_INNER_PAD_X, rect.center().y),
+            Align2::RIGHT_CENTER,
+            r,
+            font,
+            th.muted(),
+        );
+    }
 }
+
+/// `true` si el pie tendría algo que enseñar (para dimensionar el panel).
+pub fn float_footer_has_text(
+    p: &egui::Painter,
+    font: &FontId,
+    width: f32,
+    left: &str,
+    help: &[&str],
+) -> bool {
+    let w = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::TRANSPARENT).size().x;
+    let avail = width - 2.0 * FLOAT_INNER_PAD_X;
+    let left_w = if left.is_empty() { 0.0 } else { w(left) + 2.0 * FLOAT_GAP };
+    !left.is_empty() || help.iter().any(|h| w(h) + left_w <= avail)
+}
+
+/// Ayuda corta de teclado que comparten todos los selectores, de la más
+/// completa a la más corta.
+pub const FLOAT_HELP: &[&str] = &["↑↓ mover · ↵/⇥ elegir · esc cerrar", "↑↓ · ↵ elegir · esc"];
 
 /// Estado visual de una fila de lista, con los mismos colores que las
 /// tarjetas de la barra lateral (`card_colors`).

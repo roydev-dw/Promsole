@@ -488,7 +488,7 @@ fn popup(
     );
     let row_h = widgets::float_row_h(ctx, app);
     let content_h = rows.min(MAX_ROWS_VISIBLE) as f32 * row_h;
-    let h = (content_h + widgets::float_overhead(ctx, app))
+    let h = (content_h + widgets::float_overhead(ctx, app) + preview_strip_h(ctx, app, preview))
         .min((pane.height() - 2.0 * margin).max(row_h * 3.0))
         .min(MAX_POPUP_H);
     let bottom = (chip.top() - widgets::FLOAT_TO_STATUS_GAP)
@@ -508,16 +508,19 @@ pub(crate) struct PickerBoxes {
     pub shell: Rect,
     /// Rect del buscador (donde va el campo y el caret).
     pub prompt: Rect,
-    /// Área de la lista (incluye su padding vertical).
+    /// Área de las filas (incluye su padding vertical).
     pub results: Rect,
+    /// Área del `ScrollArea` de la lista: igual a `results`, pero con el margen
+    /// derecho que aloja la barra de scroll cuando hay vista previa.
+    pub scope: Rect,
     pub preview: Option<Rect>,
     /// Filas que no caben en la lista.
     pub hidden: usize,
 }
 
 /// Dibuja el panel del selector y devuelve sus rectángulos interiores.
-/// `count` y `note` van a la derecha de la cabecera; `more` (filas ocultas) o
-/// `help` alimentan el pie.
+/// `count` y `note` van a la derecha de la cabecera; el pie muestra «↓ N más»
+/// si hay filas ocultas y la ayuda de teclado.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn picker_boxes(
     ui: &mut egui::Ui,
@@ -529,10 +532,17 @@ pub(crate) fn picker_boxes(
     preview: bool,
     note: Option<&str>,
 ) -> PickerBoxes {
-    picker_boxes_impl(ui, app, outer, title, count, total, preview, note, None)
+    picker_boxes_impl(ui, app, outer, title, count, total, preview, note, widgets::FLOAT_HELP)
 }
 
-/// Variante con `help` para el pie cuando no hay filas ocultas.
+/// Alto extra de las columnas cuando hay vista previa: la etiqueta de la
+/// columna ocupa una franja sobre las filas de AMBAS columnas, así las dos
+/// arrancan a la misma altura.
+pub(crate) fn preview_strip_h(ctx: &egui::Context, app: &App, preview: bool) -> f32 {
+    if preview { widgets::float_label_h(ctx, app) } else { 0.0 }
+}
+
+/// Variante con la ayuda del pie elegida por el llamador (de más larga a más corta).
 #[allow(clippy::too_many_arguments)]
 fn picker_boxes_impl(
     ui: &mut egui::Ui,
@@ -543,7 +553,7 @@ fn picker_boxes_impl(
     total: usize,
     preview: bool,
     note: Option<&str>,
-    help: Option<&str>,
+    help: &[&str],
 ) -> PickerBoxes {
     let ctx = ui.ctx();
     let row_h = widgets::float_row_h(ctx, app);
@@ -566,27 +576,26 @@ fn picker_boxes_impl(
     );
     // Lista (y vista previa) hasta dejar sitio para el pie.
     let list_top = prompt.bottom() + widgets::FLOAT_GAP;
+    let strip = preview_strip_h(ctx, app, preview);
     // El pie reserva su sitio antes de repartir filas: así `float_fit_rows`
     // devuelve justo las que pidió el llamador y el panel no crece ni corta.
     let footer_reserve = widgets::FLOAT_GAP + widgets::float_footer_h(ctx, app);
     // Al menos una fila de alto: el estado vacío necesita su propio espacio.
-    let fit = widgets::float_fit_rows(inner.bottom() - list_top - footer_reserve, row_h).max(1);
+    let fit = widgets::float_fit_rows(inner.bottom() - list_top - footer_reserve - strip, row_h).max(1);
     let more = total.saturating_sub(fit);
-    let list_bottom = list_top + widgets::float_box_h(fit, row_h);
-    // Área visible de la lista: sin el aire vertical de arriba y de abajo, que
+    crate::listnav::set_page_rows(ctx, fit);
+    let list_bottom = list_top + widgets::float_box_h(fit, row_h) + strip;
+    // Área visible de las filas: sin el aire vertical de arriba y de abajo, que
     // es el que garantiza que el panel no deje hueco bajo la última fila.
-    let list_rect = Rect::from_min_max(
-        Pos2::new(inner.left(), list_top + widgets::FLOAT_INNER_PAD_Y),
-        Pos2::new(inner.right(), list_bottom - widgets::FLOAT_INNER_PAD_Y),
+    let rows_top = list_top + widgets::FLOAT_INNER_PAD_Y + strip;
+    let rows_bottom = list_bottom - widgets::FLOAT_INNER_PAD_Y;
+    let more_text = if more > 0 { format!("↓ {more} más") } else { String::new() };
+    let has_footer = widgets::float_footer_has_text(
+        ui.painter(), &app.ui_font(-1.0), inner.width(), &more_text, help,
     );
-    let footer = if more > 0 {
-        Some(format!("↓ {more} más"))
-    } else {
-        help.map(|h| h.to_string())
-    };
     // El panel se ajusta al contenido: sin hueco bajo la última fila ni bajo
     // el pie cuando no hay nada que decir ahí.
-    let panel_bottom = if footer.is_some() {
+    let panel_bottom = if has_footer {
         list_bottom + widgets::FLOAT_GAP + widgets::float_footer_h(ctx, app) + pad
     } else {
         list_bottom + pad
@@ -597,50 +606,59 @@ fn picker_boxes_impl(
     widgets::float_header(ui, app, header, title, count, note);
     widgets::hsep(ui.painter(), inner.left(), inner.right(), prompt.bottom() + 0.5, th);
 
-    let (results, prev) = if preview {
-        let contents_w = inner.width();
-        let prev_w = (contents_w * 0.42).min(320.0).max(180.0);
-        let list_w = contents_w - widgets::FLOAT_GAP - prev_w;
+    let (results, scope, prev) = if preview {
+        let prev_w = (inner.width() * 0.42).min(320.0).max(180.0);
+        let prev_left = inner.right() - prev_w;
+        // Separador: 12 px de aire a su derecha y 8 a su izquierda, donde
+        // también vive la barra de scroll de la lista.
+        let sep_x = prev_left - widgets::FLOAT_PREVIEW_PAD;
         let list = Rect::from_min_max(
-            Pos2::new(inner.left(), list_top + widgets::FLOAT_INNER_PAD_Y),
-            Pos2::new(inner.left() + list_w, list_bottom - widgets::FLOAT_INNER_PAD_Y),
+            Pos2::new(inner.left(), rows_top),
+            Pos2::new(sep_x - widgets::FLOAT_COL_GAP, rows_bottom),
         );
-        let prev_box = Rect::from_min_max(
-            Pos2::new(list.right() + widgets::FLOAT_GAP, list_top),
-            Pos2::new(inner.right(), list_bottom),
+        let scope = Rect::from_min_max(
+            list.min,
+            Pos2::new(list.right() + widgets::FLOAT_COL_GAP - 2.0, list.bottom()),
         );
-        // Columna de vista previa: etiqueta muda arriba y línea divisoria.
-        let label_h = widgets::float_label_h(ctx, app);
-        widgets::vsep(
-            ui.painter(),
-            list.right() + widgets::FLOAT_GAP / 2.0,
-            list_rect.top(),
-            list_rect.bottom(),
-            th,
-        );
+        // La línea vertical se une en T con la regla del buscador y con la del
+        // pie (o termina con la lista si no hay pie).
+        let sep_bottom = if has_footer {
+            list_bottom + widgets::FLOAT_GAP + 0.5
+        } else {
+            list_bottom
+        };
+        widgets::vsep(ui.painter(), sep_x, prompt.bottom() + 0.5, sep_bottom, th);
+        // Etiqueta alineada con los iconos de sus elementos.
         ui.painter().text(
-            Pos2::new(prev_box.left(), prev_box.top() + label_h / 2.0),
+            Pos2::new(
+                prev_left + widgets::FLOAT_INNER_PAD_X,
+                list_top + widgets::FLOAT_INNER_PAD_Y + strip / 2.0,
+            ),
             Align2::LEFT_CENTER,
             "Vista previa",
             app.ui_font(-2.0),
             th.muted(),
         );
         let prev_rect = Rect::from_min_max(
-            Pos2::new(prev_box.left(), prev_box.top() + label_h + widgets::FLOAT_INNER_PAD_Y),
-            Pos2::new(prev_box.right(), list_bottom - widgets::FLOAT_INNER_PAD_Y),
+            Pos2::new(prev_left, rows_top),
+            Pos2::new(inner.right(), rows_bottom),
         );
-        (list, Some(prev_rect))
+        (list, scope, Some(prev_rect))
     } else {
-        (list_rect, None)
+        let list = Rect::from_min_max(
+            Pos2::new(inner.left(), rows_top),
+            Pos2::new(inner.right(), rows_bottom),
+        );
+        (list, list, None)
     };
-    if let Some(text) = &footer {
+    if has_footer {
         let foot = Rect::from_min_max(
             Pos2::new(inner.left(), list_bottom + widgets::FLOAT_GAP),
             Pos2::new(inner.right(), panel_bottom - pad),
         );
-        widgets::float_footer(ui, app, foot, text);
+        widgets::float_footer(ui, app, foot, &more_text, help);
     }
-    PickerBoxes { shell, prompt, results, preview: prev, hidden: more }
+    PickerBoxes { shell, prompt, results, scope, preview: prev, hidden: more }
 }
 
 /// Buscador del panel: lupa muda, texto y caret propio delgado en acento.
@@ -757,7 +775,10 @@ pub(crate) fn picker_prompt_text(app: &App, ui: &mut egui::Ui, inner: Rect, text
 /// a todo el ancho) y sin caret de selección.
 fn row(ui: &mut egui::Ui, app: &App, rect: Rect, selected: bool) -> (Rect, egui::Response) {
     let resp = ui.allocate_rect(rect, Sense::click());
-    widgets::float_row_bg(ui.painter(), &app.theme, rect, selected, resp.hovered());
+    widgets::float_row_bg(
+        ui.painter(), &app.theme, rect, selected,
+        resp.hovered() && crate::listnav::hover_armed(ui.ctx()),
+    );
     (rect, resp)
 }
 
@@ -936,23 +957,11 @@ fn outside_click(app: &App, ctx: &egui::Context) -> bool {
     ctx.input(|i| i.pointer.latest_pos().map(|p| !r.contains(p)).unwrap_or(false) && i.pointer.any_pressed())
 }
 
-fn keys(ctx: &egui::Context) -> (bool, bool, bool, bool) {
-    ctx.input_mut(|i| {
-        (
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::Escape),
-        )
-    })
-}
-
 /// Teclas del selector de directorios. ⌘Enter / Shift+Enter se consumen antes
 /// que Enter simple: `matches_logically` ignora Shift en el patrón sin
 /// modificadores, así que el orden importa.
 struct DirKeys {
-    up: bool,
-    down: bool,
+    step: Option<crate::listnav::Step>,
     right: bool,
     left: bool,
     back: bool,
@@ -962,15 +971,26 @@ struct DirKeys {
 }
 
 fn dir_keys(ctx: &egui::Context, filter_empty: bool) -> DirKeys {
+    // ⌘↵ / ⇧↵ ("ir aquí") se consumen antes que Enter y Tab; ⇧⇥ sube una fila.
+    let go = ctx.input_mut(|i| {
+        i.consume_key(Modifiers::COMMAND, Key::Enter) || i.consume_key(Modifiers::SHIFT, Key::Enter)
+    });
+    let extra = crate::listnav::read_extra(ctx, filter_empty);
     ctx.input_mut(|i| {
-        let go = i.consume_key(Modifiers::COMMAND, Key::Enter)
-            || i.consume_key(Modifiers::SHIFT, Key::Enter);
-        let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+        // Tab entra a la carpeta igual que Enter.
+        let enter = i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab);
         let left = filter_empty && i.consume_key(Modifiers::NONE, Key::ArrowLeft);
         let back = filter_empty && i.consume_key(Modifiers::NONE, Key::Backspace);
         DirKeys {
-            up: i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            down: i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            step: extra.or_else(|| {
+                if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    Some(crate::listnav::Step::Up)
+                } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    Some(crate::listnav::Step::Down)
+                } else {
+                    None
+                }
+            }),
             right: i.consume_key(Modifiers::NONE, Key::ArrowRight),
             left,
             back,
@@ -1042,10 +1062,9 @@ fn node_picker(app: &mut App, ctx: &egui::Context) {
     let running = picker_running(ctx);
     let note = running.then_some("Se abrirá en una pestaña nueva");
     let (area, w, h, _) = popup(
-        app, ctx, PickerKind::Node, "node_picker", anchor, 260.0, items.len(), "Node", note,
+        app, ctx, PickerKind::Node, "node_picker", anchor, 300.0, items.len(), "Node", note,
     );
     let row_h = widgets::float_row_h(ctx, app);
-    let (up, down, enter, esc) = keys(ctx);
     let mut sel = selected;
     // El marker de versión puede llegar justo después de abrir (shell aún
     // arrancando). Se adopta una sola vez si al abrir no se conocía.
@@ -1066,15 +1085,12 @@ fn node_picker(app: &mut App, ctx: &egui::Context) {
         .iter()
         .filter(|v| q.is_empty() || v.to_lowercase().contains(&q.to_lowercase()))
         .collect();
-    if up && sel > 0 {
-        sel -= 1;
+    let nav = crate::listnav::read(ctx, q.is_empty());
+    if nav.step.is_some() {
+        crate::listnav::disarm_hover(ctx);
     }
-    if down && sel + 1 < visible.len() {
-        sel += 1;
-    }
-    if sel >= visible.len() {
-        sel = visible.len().saturating_sub(1);
-    }
+    sel = nav.apply(sel, visible.len(), crate::listnav::page_rows(ctx));
+    let (enter, esc) = (nav.choose, nav.esc);
     let scroll_key = Id::new(("picker_scrolled", "node", app.picker_opened_frame));
     let scroll_sel = scroll_to_selection_once(ctx, scroll_key, sel);
     let mut pick: Option<String> = None;
@@ -1170,11 +1186,9 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         selected.min(rows.saturating_sub(1))
     };
-    if k.up && sel > 0 {
-        sel -= 1;
-    }
-    if k.down && sel + 1 < rows {
-        sel += 1;
+    if let Some(step) = k.step {
+        crate::listnav::disarm_hover(ctx);
+        sel = crate::listnav::step_selection(sel, rows, step, crate::listnav::page_rows(ctx));
     }
     let key_action = if k.go || k.enter || k.right {
         Some(dir_enter_action(&browse_dir, &entries, sel, k.go))
@@ -1188,8 +1202,11 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
     ));
     let scroll_sel = scroll_to_selection_once(ctx, scroll_key, sel);
     // Con todas las filas visibles, el pie muestra la ayuda de navegación.
-    let fit = widgets::float_fit_rows(h - widgets::float_overhead(ctx, app), row_h);
-    let help = (rows <= fit).then_some("↵ entrar · ← subir · ⌘↵ ir aquí");
+    let help = [
+        "↑↓ mover · ↵/⇥ entrar · ← subir · ⌘↵ ir aquí",
+        "↑↓ · ↵/⇥ entrar · ← subir · ⌘↵ aquí",
+        "↑↓ mover · ↵/⇥ entrar · esc cerrar",
+    ];
     let mut q = query.clone();
     let mut click_action: Option<DirNav> = None;
     let mut next_memo: Option<DirClickMemo> = None;
@@ -1212,7 +1229,7 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
             ui.painter().layout_no_wrap(text.to_string(), label_font.clone(), th.muted()).size().x
         };
         let prefix_w = measure(prefix);
-        let inner_w = outer.width() - 2.0 * widgets::FLOAT_PAD;
+        let inner_w = outer.width() - 2.0 * widgets::FLOAT_PAD - 2.0 * widgets::FLOAT_INNER_PAD_X;
         let right_w = widgets::float_header_labels_w(
             ui.painter(), &label_font, Some(&count), note,
         );
@@ -1222,10 +1239,10 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
         );
         let title = format!("{prefix}{short}");
         let boxes = picker_boxes_impl(
-            ui, a, outer, &title, Some(&count), rows, show_preview, note, help,
+            ui, a, outer, &title, Some(&count), rows, show_preview, note, &help,
         );
         picker_prompt(a, ui, boxes.prompt, &mut q, "Buscar directorios…", Id::new("dir_picker_search"));
-        ui.scope_builder(UiBuilder::new().max_rect(boxes.results), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(boxes.scope), |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             thin_scrollbar(ui);
             let p = ui.painter().with_clip_rect(boxes.results);
@@ -1383,7 +1400,6 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
         app, ctx, PickerKind::Branch, "branch_picker", anchor, 320.0, items.len(), "Ramas", note,
     );
     let row_h = widgets::float_row_h(ctx, app);
-    let (up, down, enter, esc) = keys(ctx);
     let mut sel = selected;
     let mut current = current;
     if current.is_empty() {
@@ -1394,12 +1410,12 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
             }
         }
     }
-    if up && sel > 0 {
-        sel -= 1;
+    let nav = crate::listnav::read(ctx, query.is_empty());
+    if nav.step.is_some() {
+        crate::listnav::disarm_hover(ctx);
     }
-    if down && sel + 1 < items.len() {
-        sel += 1;
-    }
+    sel = nav.apply(sel, items.len(), crate::listnav::page_rows(ctx));
+    let (enter, esc) = (nav.choose, nav.esc);
     let scroll_key = Id::new(("picker_scrolled", "branch", app.picker_opened_frame, query.clone()));
     let scroll_sel = scroll_to_selection_once(ctx, scroll_key, sel);
     let mut text = query.clone();
@@ -1408,9 +1424,10 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
     let a: &App = app;
     area.show(ctx, |ui| {
         let (outer, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let count = format!("{}/{}", if items.is_empty() { 0 } else { sel + 1 }, items.len());
+        // Sin repositorio git no hay nada que contar: se oculta «0/0».
+        let count = (!items.is_empty()).then(|| format!("{}/{}", sel + 1, items.len()));
         let boxes = picker_boxes(
-            ui, a, outer, "Ramas", Some(&count), items.len(), false, note,
+            ui, a, outer, "Ramas", count.as_deref(), items.len(), false, note,
         );
         picker_prompt(a, ui, boxes.prompt, &mut text, "Buscar ramas…", Id::new("branch_picker_search"));
         ui.scope_builder(UiBuilder::new().max_rect(boxes.results), |ui| {
