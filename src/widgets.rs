@@ -328,13 +328,15 @@ pub fn float_footer_h(ctx: &egui::Context, app: &App) -> f32 {
 /// Espacio que ocupan, además de las filas, la cabecera, el buscador y el pie.
 /// Incluye el padding vertical de la lista: el alto total del panel debe ser
 /// `overhead + filas * row_h` para que `float_fit_rows` devuelva todas las
-/// filas pedidas (sin redondeos que se coman una).
+/// filas pedidas (sin redondeos que se coman una). Quien no enseñe pie achica
+/// el panel en `GAP + float_footer_h` (no queda hueco bajo la última fila).
 pub fn float_overhead(ctx: &egui::Context, app: &App) -> f32 {
     float_header_h(ctx, app)
         + float_prompt_box_h(ctx, app)
         + float_footer_h(ctx, app)
         + 3.0 * FLOAT_GAP
         + 2.0 * FLOAT_PAD
+        + 2.0 * FLOAT_INNER_PAD_Y
 }
 
 /// Espacio adicional de un panel sin buscador (autocompletado): cabecera y

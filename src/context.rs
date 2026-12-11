@@ -566,8 +566,11 @@ fn picker_boxes_impl(
     );
     // Lista (y vista previa) hasta dejar sitio para el pie.
     let list_top = prompt.bottom() + widgets::FLOAT_GAP;
+    // El pie reserva su sitio antes de repartir filas: así `float_fit_rows`
+    // devuelve justo las que pidió el llamador y el panel no crece ni corta.
+    let footer_reserve = widgets::FLOAT_GAP + widgets::float_footer_h(ctx, app);
     // Al menos una fila de alto: el estado vacío necesita su propio espacio.
-    let fit = widgets::float_fit_rows(inner.bottom() - list_top, row_h).max(1);
+    let fit = widgets::float_fit_rows(inner.bottom() - list_top - footer_reserve, row_h).max(1);
     let more = total.saturating_sub(fit);
     let list_bottom = list_top + widgets::float_box_h(fit, row_h);
     // Área visible de la lista: sin el aire vertical de arriba y de abajo, que
