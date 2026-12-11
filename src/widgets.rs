@@ -1,10 +1,10 @@
-//! Widgets compartidos: buscador tipo prompt, primitivas visuales Neovim
-//! (flotantes, statusline tipo lualine, filas CursorLine) y utilidades de
+//! Widgets compartidos: buscador tipo prompt, panel de flotantes estilo
+//! tarjeta (como la barra lateral), statusline tipo lualine y utilidades de
 //! dibujo. Todas las primitivas derivan sus colores del `Theme` de la app.
 
 use std::borrow::Cow;
 
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 
 use crate::app::App;
 use crate::theme::{self, Theme};
@@ -231,21 +231,21 @@ fn search_field_core(
     resp
 }
 
-// ------------------------------------------------------------ Neovim F1
+// ------------------------------------------------------------ panel flotante
 
-/// Borde de ventanas flotantes: el borde del tema teñido con el acento
-/// (`border = "rounded"` con borde coloreado, como LazyVim).
+/// Borde de ventanas flotantes: el borde liso del tema, igual que las
+/// tarjetas de la barra lateral (nada de bordes teñidos de acento).
 pub fn nvim_border(th: &Theme) -> Color32 {
-    theme::mix(th.border(), th.accent, 0.35)
+    th.border()
 }
 
-/// Fondo de ventanas flotantes: levantado del background lo suficiente para
-/// que la flotante se distinga del texto del terminal detrás del backdrop.
+/// Fondo de ventanas flotantes: la misma superficie que la barra lateral, para
+/// que un flotante se lea como una tarjeta grande sobre el terminal.
 pub fn nvim_float_bg(th: &Theme) -> Color32 {
-    theme::mix(th.background, th.foreground, if th.dark { 0.07 } else { 0.04 })
+    th.surface()
 }
 
-/// Sombra suave del conjunto de cajas de un flotante (CSS `box-shadow: 0 6px 18px`).
+/// Sombra suave del panel de un flotante (CSS `box-shadow: 0 6px 18px`).
 pub fn float_shadow(p: &egui::Painter, rect: Rect, radius: f32) {
     let shadow = egui::Shadow {
         offset: [0, 6],
@@ -256,51 +256,41 @@ pub fn float_shadow(p: &egui::Painter, rect: Rect, radius: f32) {
     p.add(shadow.as_shape(rect, radius));
 }
 
-// ------------------------------- métrica compartida de los selectores flotantes
+// ------------------------------- métrica compartida de los flotantes
 // Valores en píxeles lógicos. Todos los flotantes (Node, Directorios, Ramas,
 // paleta, historial, autocompletado, temas y renombrar) usan estas constantes.
 
-/// Padding del panel exterior respecto a las cajas (lados e inferior).
-pub const FLOAT_PAD: f32 = 12.0;
-/// Padding superior: el título se apoya en el borde de la caja y necesita
-/// más aire con el borde del panel.
-pub const FLOAT_PAD_TOP: f32 = 14.0;
-/// Separación entre cajas (vertical y horizontal).
-pub const FLOAT_GAP: f32 = 10.0;
+/// Padding del panel: aire entre su borde y el contenido.
+pub const FLOAT_PAD: f32 = 10.0;
+/// Separación entre las secciones del panel (cabecera, buscador, lista, pie).
+pub const FLOAT_GAP: f32 = 8.0;
 /// Distancia mínima del panel a la statusline / al input.
 pub const FLOAT_TO_STATUS_GAP: f32 = 10.0;
-/// Hueco de fondo a cada lado de una etiqueta sobre el borde.
-pub const FLOAT_LABEL_GAP: f32 = 8.0;
-/// Distancia de las etiquetas (izquierda y derecha) a la esquina de la caja.
-pub const FLOAT_LABEL_INSET: f32 = 16.0;
-/// Holgura extra entre dos etiquetas del mismo borde (además de los 4 huecos
-/// de fondo de 8 px: 2 por etiqueta).
-pub const FLOAT_LABEL_SLACK: f32 = 16.0;
-/// Padding interior horizontal de cada caja.
-pub const FLOAT_INNER_PAD_X: f32 = 14.0;
-/// Padding interior vertical de cada caja (también la primera fila).
-pub const FLOAT_INNER_PAD_Y: f32 = 10.0;
+/// Padding horizontal de la lista: desde aquí arrancan icono y texto de una
+/// fila (medido desde el borde izquierdo de la fila).
+pub const FLOAT_INNER_PAD_X: f32 = 10.0;
+/// Padding vertical de la lista (antes de la primera fila y tras la última).
+pub const FLOAT_INNER_PAD_Y: f32 = 6.0;
+/// Aire vertical de la fila de cabecera.
+pub const FLOAT_HEADER_PAD_Y: f32 = 2.0;
+/// Aire vertical del buscador.
+pub const FLOAT_SEARCH_PAD_Y: f32 = 7.0;
+/// Aire vertical de la fila del pie.
+pub const FLOAT_FOOTER_PAD_Y: f32 = 4.0;
 /// Alto de fila = 1.7 × celda, con un mínimo de 26 px.
 pub const FLOAT_ROW_SCALE: f32 = 1.7;
 pub const FLOAT_ROW_MIN_H: f32 = 26.0;
-/// Inset horizontal del resaltado de selección dentro de la caja.
-pub const FLOAT_ROW_INSET: f32 = 6.0;
-pub const FLOAT_ROW_RADIUS: f32 = 4.0;
-/// Columnas de una fila: caret, icono y texto.
-pub const FLOAT_CARET_INSET: f32 = 8.0;
-pub const FLOAT_CARET_W: f32 = 10.0;
-pub const FLOAT_CARET_GAP: f32 = 8.0;
+/// Radio de una fila: el mismo de las tarjetas de la barra lateral.
+pub const FLOAT_ROW_RADIUS: f32 = 6.0;
+/// Columnas de una fila: icono y texto (sin caret de selección).
 pub const FLOAT_ICON_W: f32 = 14.0;
 pub const FLOAT_ICON_GAP: f32 = 8.0;
-/// Posiciones medidas desde el borde izquierdo de la caja (interior).
-pub const FLOAT_CARET_X: f32 = FLOAT_ROW_INSET + FLOAT_CARET_INSET;
-pub const FLOAT_ICON_CX: f32 = FLOAT_CARET_X + FLOAT_CARET_W + FLOAT_CARET_GAP + FLOAT_ICON_W / 2.0;
-pub const FLOAT_TEXT_X: f32 = FLOAT_ICON_CX + FLOAT_ICON_W / 2.0 + FLOAT_ICON_GAP;
-/// Prompt: acento a 14 px del borde, 8 px hasta la lupa y 8 px hasta el texto.
-pub const FLOAT_PROMPT_ACCENT_X: f32 = 14.0;
+/// Centro de la columna del icono y arranque del texto, medidos desde el
+/// borde izquierdo de la fila.
+pub const FLOAT_ICON_CX: f32 = FLOAT_INNER_PAD_X + FLOAT_ICON_W / 2.0;
+pub const FLOAT_TEXT_X: f32 = FLOAT_INNER_PAD_X + FLOAT_ICON_W + FLOAT_ICON_GAP;
+/// Grosor del caret propio del buscador y del placeholder.
 pub const FLOAT_PROMPT_ACCENT_W: f32 = 2.0;
-pub const FLOAT_PROMPT_ICON_GAP: f32 = 8.0;
-pub const FLOAT_PROMPT_TEXT_GAP: f32 = 8.0;
 /// Hueco entre el caret dibujado y el placeholder cuando el campo está vacío.
 pub const FLOAT_PROMPT_HINT_GAP: f32 = 4.0;
 
@@ -315,102 +305,228 @@ pub fn float_row_h(ctx: &egui::Context, app: &App) -> f32 {
     (float_cell_h(ctx, app.font()) * FLOAT_ROW_SCALE).max(FLOAT_ROW_MIN_H)
 }
 
-/// Alto de una línea del prompt.
+/// Alto de una línea de la UI.
 pub fn float_line_h(ctx: &egui::Context, app: &App) -> f32 {
     float_cell_h(ctx, app.ui_font(0.0))
 }
 
-/// Alto de la caja Prompt: una línea + padding vertical interior.
-pub fn float_prompt_box_h(ctx: &egui::Context, app: &App) -> f32 {
-    float_line_h(ctx, app) + 2.0 * FLOAT_INNER_PAD_Y
+/// Alto de la fila de cabecera (título a la izquierda, contador a la derecha).
+pub fn float_header_h(ctx: &egui::Context, app: &App) -> f32 {
+    float_cell_h(ctx, app.ui_font(-1.0)) + 2.0 * FLOAT_HEADER_PAD_Y
 }
 
-/// Espacio que ocupan, además de las filas, el Prompt, el hueco y el panel.
-/// Incluye el padding vertical de la caja Resultados: el alto total debe ser
+/// Alto del área del buscador: una línea con su aire.
+pub fn float_prompt_box_h(ctx: &egui::Context, app: &App) -> f32 {
+    float_line_h(ctx, app) + 2.0 * FLOAT_SEARCH_PAD_Y
+}
+
+/// Alto de la fila del pie («↓ 8 más», ayudas).
+pub fn float_footer_h(ctx: &egui::Context, app: &App) -> f32 {
+    float_cell_h(ctx, app.ui_font(-1.0)) + 2.0 * FLOAT_FOOTER_PAD_Y
+}
+
+/// Espacio que ocupan, además de las filas, la cabecera, el buscador y el pie.
+/// Incluye el padding vertical de la lista: el alto total del panel debe ser
 /// `overhead + filas * row_h` para que `float_fit_rows` devuelva todas las
 /// filas pedidas (sin redondeos que se coman una).
 pub fn float_overhead(ctx: &egui::Context, app: &App) -> f32 {
-    float_prompt_box_h(ctx, app) + FLOAT_GAP + FLOAT_PAD_TOP + FLOAT_PAD
-        + 2.0 * FLOAT_INNER_PAD_Y
+    float_header_h(ctx, app)
+        + float_prompt_box_h(ctx, app)
+        + float_footer_h(ctx, app)
+        + 3.0 * FLOAT_GAP
+        + 2.0 * FLOAT_PAD
 }
 
-/// Espacio adicional de una caja sola (sin Prompt), como completado/renombrar.
-pub const fn float_plain_overhead() -> f32 {
-    FLOAT_PAD_TOP + FLOAT_PAD + 2.0 * FLOAT_INNER_PAD_Y
+/// Espacio adicional de un panel sin buscador (autocompletado): cabecera y
+/// lista, sin pie.
+pub fn float_plain_overhead(ctx: &egui::Context, app: &App) -> f32 {
+    float_header_h(ctx, app) + FLOAT_GAP + 2.0 * FLOAT_INNER_PAD_Y + 2.0 * FLOAT_PAD
+}
+
+/// Alto de un panel sin lista (renombrar): cabecera, buscador y pie.
+pub fn float_form_h(ctx: &egui::Context, app: &App) -> f32 {
+    float_header_h(ctx, app)
+        + float_prompt_box_h(ctx, app)
+        + float_footer_h(ctx, app)
+        + 2.0 * FLOAT_GAP
+        + 2.0 * FLOAT_PAD
 }
 
 /// Número de filas enteras que caben en `available` sin sobrante. `available`
-/// incluye el padding vertical de la caja, así que se descuenta antes de
+/// incluye el padding vertical de la lista, así que se descuenta antes de
 /// dividir; el epsilon evita que un error de redondeo de coma flotante oculte
 /// la última fila (`3` filas midiendo `2.9999999`).
 pub fn float_fit_rows(available: f32, row_h: f32) -> usize {
     ((available - 2.0 * FLOAT_INNER_PAD_Y + 0.5) / row_h.max(1.0)).floor().max(0.0) as usize
 }
 
-/// Alto exacto de una caja de resultados: múltiplo de fila + 2 × padding.
+/// Alto exacto del área de una lista: múltiplo de fila + 2 × padding.
 pub const fn float_box_h(rows: usize, row_h: f32) -> f32 {
     rows as f32 * row_h + 2.0 * FLOAT_INNER_PAD_Y
 }
 
-/// Fondo + sombra del panel exterior de un flotante.
+/// Panel único de un flotante: superficie de la barra lateral, borde liso de
+/// 1 px, radio 8 y la sombra suave de siempre. Sin cajas internas.
 pub fn float_panel(p: &egui::Painter, th: &Theme, rect: Rect) {
     float_shadow(p, rect, 8.0);
     p.rect_filled(rect, 8.0, nvim_float_bg(th));
+    p.rect_stroke(rect, 8.0, Stroke::new(1.0, nvim_border(th)), StrokeKind::Inside);
 }
 
-// ------------------- decisión pura de ubicación de las etiquetas del borde
-
-/// Dónde va la etiqueta derecha de una caja flotante.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RightLabelLayout {
-    /// `true`: arriba, junto al título; `false`: abajo, junto al pie.
-    pub top: bool,
-    /// Ancho máximo de la etiqueta derecha. Si es menor que su ancho natural
-    /// se trunca con "…"; 0 significa que no se dibuja.
-    pub max_width: f32,
+/// Regla horizontal fina del color del borde (bajo el buscador y sobre el pie).
+pub fn hsep(p: &egui::Painter, x0: f32, x1: f32, y: f32, th: &Theme) {
+    p.hline(x0..=x1, y, Stroke::new(1.0, th.border()));
 }
 
-/// Ancho que necesitan dos etiquetas del mismo borde: inset + 2 huecos por
-/// etiqueta + holgura, además del texto.
-const fn label_pair_width(left: f32, right: f32) -> f32 {
-    left + right + 2.0 * FLOAT_LABEL_INSET + 4.0 * FLOAT_LABEL_GAP + FLOAT_LABEL_SLACK
+/// Ancho que puede ocupar el título de la cabecera si a su derecha van las
+/// etiquetas (contador y nota), con `FLOAT_GAP` de separación. Puro.
+pub fn float_header_title_max(inner_w: f32, right_w: f32) -> f32 {
+    (inner_w - right_w - FLOAT_GAP).max(40.0)
 }
 
-/// Decisión pura de dónde dibujar cada etiqueta, dados sus anchos medidos.
-/// La derecha va arriba si caben título y nota; si no, va abajo; si tampoco
-/// cabe con el pie, se trunca al hueco restante. Nunca se superponen.
-pub fn float_right_label_layout(
-    left_w: f32,
-    right_w: f32,
-    footer_w: f32,
-    box_w: f32,
-) -> RightLabelLayout {
-    if right_w <= 0.0 {
-        return RightLabelLayout { top: true, max_width: 0.0 };
-    }
-    if label_pair_width(left_w, right_w) <= box_w {
-        return RightLabelLayout { top: true, max_width: right_w };
-    }
-    if label_pair_width(footer_w, right_w) <= box_w {
-        return RightLabelLayout { top: false, max_width: right_w };
-    }
-    RightLabelLayout {
-        top: false,
-        max_width: (box_w - label_pair_width(footer_w, 0.0)).max(0.0),
-    }
-}
-
-/// Ancho mínimo de una caja para que título y nota quepan en el borde superior.
-/// Lo usa el llamador para ensanchar el popup antes de reservar el Area.
+/// Ancho mínimo del panel para que el título y la nota de la cabecera quepan
+/// en una línea (con el padding del panel). Lo usa el llamador para ensanchar
+/// el popup antes de reservar el Area.
 pub fn float_labels_width(ctx: &egui::Context, app: &App, left: &str, right: &str) -> f32 {
-    let width = |text: &str, font: FontId| {
-        ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x)
+    let width = |text: &str| {
+        ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_string(), app.ui_font(-1.0), Color32::TRANSPARENT)
+                .size().x
+        })
     };
-    label_pair_width(width(left, app.ui_bold(0.0)), width(right, app.ui_font(-1.0)))
+    width(left) + width(right) + FLOAT_GAP + 2.0 * FLOAT_PAD
+}
+
+/// Alto de la etiqueta pequeña de una columna («Vista previa»).
+pub fn float_label_h(ctx: &egui::Context, app: &App) -> f32 {
+    float_cell_h(ctx, app.ui_font(-2.0)) + 2.0
+}
+
+/// Ancho que ocupan juntas las etiquetas de la derecha de la cabecera
+/// (contador y nota). Puro, para poder recortar el título antes de dibujar.
+pub fn float_header_labels_w(
+    p: &egui::Painter,
+    font: &FontId,
+    count: Option<&str>,
+    note: Option<&str>,
+) -> f32 {
+    let w = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::TRANSPARENT).size().x;
+    let count_w = count.filter(|t| !t.is_empty()).map_or(0.0, w);
+    let note_w = note.filter(|t| !t.is_empty()).map_or(0.0, w);
+    let gap = if count_w > 0.0 && note_w > 0.0 { FLOAT_GAP } else { 0.0 };
+    count_w + note_w + gap
+}
+
+/// Fila de cabecera del panel: título a la izquierda y contador/nota a la
+/// derecha, en la fuente de UI un punto más chica y en tono apagado.
+/// Devuelve el ancho que ocuparon las etiquetas de la derecha.
+pub fn float_header(
+    ui: &egui::Ui,
+    app: &App,
+    rect: Rect,
+    title: &str,
+    count: Option<&str>,
+    note: Option<&str>,
+) -> f32 {
+    let p = ui.painter();
+    let th = &app.theme;
+    let small = app.ui_font(-1.0);
+    let muted = th.muted();
+    let count = count.filter(|t| !t.is_empty());
+    let note = note.filter(|t| !t.is_empty());
+    let right_w = float_header_labels_w(p, &small, count, note);
+    let title_max = float_header_title_max(rect.width(), right_w);
+    let shown = truncate_right(p, title, small.clone(), muted, title_max);
+    let cy = rect.center().y;
+    let mut x = rect.right();
+    if let Some(c) = count {
+        p.text(Pos2::new(x, cy), Align2::RIGHT_CENTER, c, small.clone(), muted);
+        x -= p.layout_no_wrap(c.to_string(), small.clone(), muted).size().x;
+    }
+    if let Some(n) = note {
+        if count.is_some() {
+            x -= FLOAT_GAP;
+        }
+        p.text(Pos2::new(x, cy), Align2::RIGHT_CENTER, n, small.clone(), muted);
+    }
+    p.text(
+        Pos2::new(rect.left(), cy),
+        Align2::LEFT_CENTER,
+        shown,
+        small,
+        muted,
+    );
+    right_w
+}
+
+/// Fila del pie del panel: texto apagado sobre una regla superior de 1 px.
+pub fn float_footer(ui: &egui::Ui, app: &App, rect: Rect, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let p = ui.painter();
+    let th = &app.theme;
+    hsep(p, rect.left(), rect.right(), rect.top() + 0.5, th);
+    p.text(
+        Pos2::new(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        app.ui_font(-1.0),
+        th.muted(),
+    );
+}
+
+/// Estado visual de una fila de lista, con los mismos colores que las
+/// tarjetas de la barra lateral (`card_colors`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowState {
+    /// Fila normal: sin fondo.
+    Idle,
+    /// Bajo el puntero.
+    Hovered,
+    /// Seleccionada.
+    Selected,
+}
+
+/// Fondo de una fila según su estado.
+pub fn float_row_fill(th: &Theme, state: RowState) -> Color32 {
+    match state {
+        RowState::Idle => Color32::TRANSPARENT,
+        RowState::Hovered => theme::mix(th.surface(), th.foreground, 0.03),
+        RowState::Selected => theme::mix(th.surface(), th.foreground, 0.05),
+    }
+}
+
+/// Borde de una fila según su estado.
+pub fn float_row_edge(th: &Theme, state: RowState) -> Color32 {
+    match state {
+        RowState::Idle | RowState::Hovered => th.border(),
+        RowState::Selected => theme::mix(th.border(), th.foreground, 0.25),
+    }
+}
+
+/// Fondo y borde de una fila de lista: como una tarjeta de la barra lateral,
+/// con radio 6 y a todo el ancho de la lista.
+pub fn float_row_bg(p: &egui::Painter, th: &Theme, rect: Rect, selected: bool, hovered: bool) {
+    let state = if selected {
+        RowState::Selected
+    } else if hovered {
+        RowState::Hovered
+    } else {
+        return;
+    };
+    p.rect_filled(rect, FLOAT_ROW_RADIUS, float_row_fill(th, state));
+    p.rect_stroke(
+        rect,
+        FLOAT_ROW_RADIUS,
+        Stroke::new(1.0, float_row_edge(th, state)),
+        StrokeKind::Inside,
+    );
 }
 
 /// Corta una cadena por la derecha, conservando el inicio y añadiendo "…".
-/// Lo usan las etiquetas de los bordes y las filas de los selectores.
+/// Lo usan las filas de los selectores y los títulos de la cabecera.
 pub fn truncate_right(p: &egui::Painter, text: &str, font: FontId, color: Color32, max: f32) -> String {
     let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), color).size().x <= max;
     if fits(text) {
@@ -425,133 +541,6 @@ pub fn truncate_right(p: &egui::Painter, text: &str, font: FontId, color: Color3
         out.push(c);
     }
     format!("{out}…")
-}
-
-/// Etiqueta incrustada en un borde: 16 px desde la esquina y 8 px de hueco
-/// a cada lado (el fondo del panel tapa el trazo del borde).
-fn float_label(
-    p: &egui::Painter,
-    bg: Color32,
-    x: f32,
-    y: f32,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    right: bool,
-) {
-    let size = p.layout_no_wrap(text.to_string(), font.clone(), color).size();
-    let left = if right { x - size.x } else { x };
-    p.rect_filled(
-        Rect::from_min_max(
-            egui::pos2(left - FLOAT_LABEL_GAP, y - 2.0),
-            egui::pos2(left + size.x + FLOAT_LABEL_GAP, y + 2.0),
-        ),
-        0.0,
-        bg,
-    );
-    p.text(
-        egui::pos2(x, y),
-        if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
-        text,
-        font,
-        color,
-    );
-}
-
-/// Dibuja una caja flotante con borde, título incrustado a la izquierda,
-/// etiqueta opcional a la derecha y pie opcional en el borde inferior.
-/// Devuelve el rect interior (padding fijo de 14 × 10 px).
-pub fn float_frame_ex(
-    ui: &mut egui::Ui,
-    app: &App,
-    rect: Rect,
-    title_left: Option<(&str, Color32)>,
-    title_right: Option<(&str, Color32)>,
-    footer: Option<&str>,
-    focused: bool,
-) -> Rect {
-    let th = &app.theme;
-    let p = ui.painter();
-    let bg = nvim_float_bg(th);
-    p.rect_filled(rect, 6.0, bg);
-    p.rect_stroke(
-        rect,
-        6.0,
-        Stroke::new(
-            1.0,
-            if focused { th.accent } else { theme::mix(th.border(), th.accent, 0.5) },
-        ),
-        StrokeKind::Inside,
-    );
-    // Medimos las tres etiquetas ANTES de dibujar: si el título y la nota no
-    // caben juntos arriba, la nota baja al borde inferior (o se trunca).
-    let title_font = app.ui_bold(0.0);
-    let label_font = app.ui_font(-1.0);
-    let text_w = |text: &str, font: &FontId| {
-        p.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x
-    };
-    let layout = float_right_label_layout(
-        title_left.map_or(0.0, |(t, _)| text_w(t, &title_font)),
-        title_right.map_or(0.0, |(t, _)| text_w(t, &label_font)),
-        footer.map_or(0.0, |f| text_w(f, &label_font)),
-        rect.width(),
-    );
-    if let Some((title, color)) = title_left.filter(|(t, _)| !t.is_empty()) {
-        float_label(
-            p, bg, rect.left() + FLOAT_LABEL_INSET, rect.top(), title,
-            title_font, color, false,
-        );
-    }
-    if let Some((label, color)) = title_right.filter(|(t, _)| !t.is_empty()) {
-        let ellipsis_w = text_w("…", &label_font);
-        if layout.max_width >= ellipsis_w {
-            let shown = truncate_right(p, label, label_font.clone(), color, layout.max_width);
-            float_label(
-                p, bg, rect.right() - FLOAT_LABEL_INSET,
-                if layout.top { rect.top() } else { rect.bottom() },
-                &shown, label_font.clone(), color, true,
-            );
-        }
-    }
-    if let Some(footer) = footer.filter(|t| !t.is_empty()) {
-        float_label(
-            p, bg, rect.left() + FLOAT_LABEL_INSET, rect.bottom(), footer,
-            label_font, th.muted(), false,
-        );
-    }
-    Rect::from_min_max(
-        rect.min + vec2(FLOAT_INNER_PAD_X, FLOAT_INNER_PAD_Y),
-        rect.max - vec2(FLOAT_INNER_PAD_X, FLOAT_INNER_PAD_Y),
-    )
-}
-
-/// Variante simple: título en acento a la izquierda, sin etiquetas.
-pub fn float_frame(
-    ui: &mut egui::Ui,
-    app: &App,
-    rect: Rect,
-    title: Option<&str>,
-    focused: bool,
-) -> Rect {
-    let color = app.theme.accent;
-    float_frame_ex(ui, app, rect, title.map(|t| (t, color)), None, None, focused)
-}
-
-/// Fondo de fila de los selectores: resaltado con 6 px de inset y radio 4.
-pub fn float_row_bg(p: &egui::Painter, app: &App, rect: Rect, selected: bool, hovered: bool) {
-    let th = &app.theme;
-    let fill = if selected {
-        th.cursorline()
-    } else if hovered {
-        th.hoverline()
-    } else {
-        return;
-    };
-    let inset = Rect::from_min_max(
-        rect.min + vec2(FLOAT_ROW_INSET, 0.0),
-        rect.max - vec2(FLOAT_ROW_INSET, 0.0),
-    );
-    p.rect_filled(inset, FLOAT_ROW_RADIUS, fill);
 }
 
 /// Forma de un segmento de la statusline: sin flechas ni triángulos.
@@ -641,20 +630,6 @@ pub fn vsep(p: &egui::Painter, x: f32, y0: f32, y1: f32, th: &Theme) {
     p.vline(x, egui::Rangef::new(y0, y1), Stroke::new(1.0, th.border()));
 }
 
-/// Fondo de fila de lista estilo Neovim: CursorLine si está seleccionada (todo
-/// el ancho, sin radio) y un realce tenue si sólo está bajo el puntero.
-pub fn nvim_row(p: &egui::Painter, app: &App, rect: Rect, selected: bool, hovered: bool) {
-    let th = &app.theme;
-    let fill = if selected {
-        th.cursorline()
-    } else if hovered {
-        th.hoverline()
-    } else {
-        return;
-    };
-    p.rect_filled(rect, 0.0, fill);
-}
-
 /// Corta una cadena por la IZQUIERDA (conserva el final de las rutas).
 pub fn truncate_left(
     p: &egui::Painter,
@@ -714,29 +689,14 @@ mod tests {
     }
 
     #[test]
-    fn etiquetas_del_borde_nunca_se_superponen() {
-        // Caja ancha: título y nota comparten el borde superior.
-        let ancho = float_right_label_layout(60.0, 220.0, 0.0, 400.0);
-        assert!(ancho.top);
-        assert_eq!(ancho.max_width, 220.0);
-
-        // Caja angosta sin pie: la nota baja completa al borde inferior.
-        let angosta = float_right_label_layout(60.0, 220.0, 0.0, 300.0);
-        assert!(!angosta.top);
-        assert_eq!(angosta.max_width, 220.0);
-
-        // Con pie: se trunca al hueco que queda, sin invadir el pie.
-        let truncada = float_right_label_layout(60.0, 220.0, 120.0, 260.0);
-        assert!(!truncada.top);
-        assert!(truncada.max_width > 0.0 && truncada.max_width < 220.0);
-
-        // Sin hueco ni para "…": no se dibuja.
-        let oculta = float_right_label_layout(60.0, 220.0, 120.0, 100.0);
-        assert!(!oculta.top);
-        assert_eq!(oculta.max_width, 0.0);
-
-        // Sin nota no hay nada que colocar.
-        assert_eq!(float_right_label_layout(60.0, 0.0, 0.0, 100.0).max_width, 0.0);
+    fn titulo_de_la_cabecera_deja_sitio_a_la_nota() {
+        // Con sitio de sobra, el título ocupa todo menos la nota y el hueco.
+        assert_eq!(float_header_title_max(400.0, 60.0), 400.0 - 60.0 - FLOAT_GAP);
+        // Sin nota, el título usa el ancho entero.
+        assert_eq!(float_header_title_max(400.0, 0.0), 400.0 - FLOAT_GAP);
+        // Panel muy angosto: siempre queda un mínimo legible.
+        assert_eq!(float_header_title_max(30.0, 0.0), 40.0);
+        assert!(float_header_title_max(30.0, 30.0) >= 40.0);
     }
 
     #[test]
@@ -763,13 +723,46 @@ mod tests {
             assert_eq!(c.mode_fg, th.background);
             assert_eq!(c.b_fg, th.foreground);
             assert_eq!(c.c_fg, th.muted());
-            // Flotantes: borde teñido de acento y fondo apenas levantado.
-            assert_ne!(nvim_border(&th), th.border(), "{name}: borde sin teñir");
-            assert_ne!(nvim_float_bg(&th), th.background, "{name}: fondo sin levantar");
             assert_ne!(th.cursorline(), th.hoverline(), "{name}: filas iguales");
         }
         assert_eq!(Sep::Pill, Sep::Pill);
         assert_ne!(Sep::Pill, Sep::None);
+    }
+
+    #[test]
+    fn flotantes_usan_el_lenguaje_de_las_tarjetas() {
+        for name in ["Dark", "Light", "Dracula"] {
+            let th = theme::by_name(name);
+            // Panel: la superficie de la barra lateral y el borde liso del tema.
+            assert_eq!(nvim_float_bg(&th), th.surface(), "{name}: fondo del panel");
+            assert_eq!(nvim_border(&th), th.border(), "{name}: borde del panel");
+            assert_ne!(nvim_float_bg(&th), th.background, "{name}: fondo sin levantar");
+            // Fila seleccionada: como la tarjeta activa de la barra lateral.
+            assert_eq!(
+                float_row_fill(&th, RowState::Selected),
+                theme::mix(th.surface(), th.foreground, 0.05),
+                "{name}: fondo de fila seleccionada"
+            );
+            assert_eq!(
+                float_row_edge(&th, RowState::Selected),
+                theme::mix(th.border(), th.foreground, 0.25),
+                "{name}: borde de fila seleccionada"
+            );
+            // Hover: como la tarjeta en hover; sin estado, sin fondo.
+            assert_eq!(
+                float_row_fill(&th, RowState::Hovered),
+                theme::mix(th.surface(), th.foreground, 0.03),
+                "{name}: fondo de fila en hover"
+            );
+            assert_eq!(float_row_edge(&th, RowState::Hovered), th.border());
+            assert_eq!(float_row_fill(&th, RowState::Idle), Color32::TRANSPARENT);
+            assert_eq!(float_row_edge(&th, RowState::Idle), th.border());
+        }
+        // Una fila ocupa todo el ancho de la lista (sin caret ni inset).
+        assert_eq!(FLOAT_INNER_PAD_X, 10.0);
+        assert_eq!(FLOAT_ICON_CX, FLOAT_INNER_PAD_X + FLOAT_ICON_W / 2.0);
+        assert_eq!(FLOAT_TEXT_X, FLOAT_INNER_PAD_X + FLOAT_ICON_W + FLOAT_ICON_GAP);
+        assert_eq!(FLOAT_ROW_RADIUS, 6.0);
     }
 
     #[test]

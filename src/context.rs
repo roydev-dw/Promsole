@@ -1,8 +1,9 @@
 //! Chips de contexto y sus selectores emergentes, anclados al chip que los
-//! abre. Los selectores son ventanas flotantes estilo Telescope: caja de
-//! PROMPT con título en el borde y caja de RESULTADOS con filas planas
-//! (CursorLine) y coincidencias resaltadas. También contiene la lógica pura de
-//! ordenado/filtrado para poder probarla sin depender de la interfaz.
+//! abre. Los selectores son paneles flotantes de una sola pieza, con el
+//! lenguaje visual de las tarjetas de la barra lateral: cabecera con título y
+//! contador, buscador con lupa, lista (y vista previa) y pie. También contiene
+//! la lógica pura de ordenado/filtrado para poder probarla sin depender de la
+//! interfaz.
 
 use crate::widgets::TipExt;
 use std::path::{Path, PathBuf};
@@ -474,11 +475,11 @@ fn popup(
     let margin = widgets::FLOAT_PAD;
     let max_w = (pane.width() - 2.0 * margin).max(200.0)
         .min((screen.width() - 2.0 * margin).max(200.0));
-    // Ensanchar lo justo para que título y nota convivan arriba. Si el panel
-    // no da más de sí, se queda en max_w y `float_frame_ex` baja la nota.
+    // Ensanchar lo justo para que el título y la nota quepan en la cabecera.
+    // Si el panel no da más de sí, se queda en max_w y el título se recorta.
     let labels_w = note
         .filter(|n| !n.is_empty())
-        .map(|n| widgets::float_labels_width(ctx, app, title, n) + 2.0 * margin)
+        .map(|n| widgets::float_labels_width(ctx, app, title, n))
         .unwrap_or(0.0);
     let w = width.max(labels_w).min(max_w).max(200.0);
     let x = chip.left().clamp(
@@ -500,23 +501,23 @@ fn popup(
     (area, w, h, preview)
 }
 
-/// Rectángulos de un selector Telescope: panel exterior opaco con sombra y,
-/// dentro, Prompt / Resultados / Vista previa separados por `FLOAT_GAP`.
+/// Rectángulos de un selector: panel único con cabecera, buscador, lista y
+/// vista previa opcional, más el pie.
 pub(crate) struct PickerBoxes {
-    /// Panel exterior (incluye el padding): también zona clickeable del popup.
+    /// Panel exterior (incluye su padding): también zona clickeable del popup.
     pub shell: Rect,
-    /// Rect exterior de la caja del prompt (para notes en el borde).
-    pub prompt_box: Rect,
+    /// Rect del buscador (donde va el campo y el caret).
     pub prompt: Rect,
+    /// Área de la lista (incluye su padding vertical).
     pub results: Rect,
     pub preview: Option<Rect>,
-    /// Filas que no caben en la caja de resultados.
+    /// Filas que no caben en la lista.
     pub hidden: usize,
 }
 
-/// Dibuja las cajas del selector y devuelve sus rectángulos interiores.
-/// `count` se incrusta en el borde superior derecho de Resultados, `note` en
-/// el del Prompt y `more` (filas ocultas) en el borde inferior de Resultados.
+/// Dibuja el panel del selector y devuelve sus rectángulos interiores.
+/// `count` y `note` van a la derecha de la cabecera; `more` (filas ocultas) o
+/// `help` alimentan el pie.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn picker_boxes(
     ui: &mut egui::Ui,
@@ -546,67 +547,100 @@ fn picker_boxes_impl(
 ) -> PickerBoxes {
     let ctx = ui.ctx();
     let row_h = widgets::float_row_h(ctx, app);
+    let th = &app.theme;
     let pad = widgets::FLOAT_PAD;
     let inner = Rect::from_min_max(
-        Pos2::new(outer.left() + pad, outer.top() + widgets::FLOAT_PAD_TOP),
+        Pos2::new(outer.left() + pad, outer.top() + pad),
         Pos2::new(outer.right() - pad, outer.bottom() - pad),
     );
-    let prompt_box = Rect::from_min_max(
+    // Cabecera: título a la izquierda, contador y nota a la derecha.
+    let header = Rect::from_min_max(
         inner.left_top(),
-        Pos2::new(inner.right(), inner.top() + widgets::float_prompt_box_h(ctx, app)),
+        Pos2::new(inner.right(), inner.top() + widgets::float_header_h(ctx, app)),
     );
-    let results_top = prompt_box.bottom() + widgets::FLOAT_GAP;
-    let fit = widgets::float_fit_rows(inner.bottom() - results_top, row_h);
+    // Buscador, con su regla inferior de lado a lado del panel.
+    let search_top = header.bottom() + widgets::FLOAT_GAP;
+    let prompt = Rect::from_min_max(
+        Pos2::new(inner.left(), search_top),
+        Pos2::new(inner.right(), search_top + widgets::float_prompt_box_h(ctx, app)),
+    );
+    // Lista (y vista previa) hasta dejar sitio para el pie.
+    let list_top = prompt.bottom() + widgets::FLOAT_GAP;
+    // Al menos una fila de alto: el estado vacío necesita su propio espacio.
+    let fit = widgets::float_fit_rows(inner.bottom() - list_top, row_h).max(1);
     let more = total.saturating_sub(fit);
-    let results_box = Rect::from_min_max(
-        Pos2::new(inner.left(), results_top),
-        Pos2::new(inner.right(), results_top + widgets::float_box_h(fit, row_h)),
-    );
-    // El panel se ajusta a las cajas: sin espacio sobrante bajo la última fila.
-    let shell = Rect::from_min_max(
-        outer.left_top(),
-        Pos2::new(outer.right(), results_box.bottom() + pad),
-    );
-    widgets::float_panel(ui.painter(), &app.theme, shell);
-
-    let accent = app.theme.accent;
-    let muted = app.theme.muted();
-    let prompt = widgets::float_frame_ex(
-        ui, app, prompt_box, Some((title, accent)), note.map(|n| (n, muted)), None, true,
+    let list_bottom = list_top + widgets::float_box_h(fit, row_h);
+    // Área visible de la lista: sin el aire vertical de arriba y de abajo, que
+    // es el que garantiza que el panel no deje hueco bajo la última fila.
+    let list_rect = Rect::from_min_max(
+        Pos2::new(inner.left(), list_top + widgets::FLOAT_INNER_PAD_Y),
+        Pos2::new(inner.right(), list_bottom - widgets::FLOAT_INNER_PAD_Y),
     );
     let footer = if more > 0 {
-        Some(format!(" ↓ {more} más "))
+        Some(format!("↓ {more} más"))
     } else {
-        help.map(|h| format!(" {h} "))
+        help.map(|h| h.to_string())
     };
+    // El panel se ajusta al contenido: sin hueco bajo la última fila ni bajo
+    // el pie cuando no hay nada que decir ahí.
+    let panel_bottom = if footer.is_some() {
+        list_bottom + widgets::FLOAT_GAP + widgets::float_footer_h(ctx, app) + pad
+    } else {
+        list_bottom + pad
+    };
+    let shell = Rect::from_min_max(outer.left_top(), Pos2::new(outer.right(), panel_bottom));
+    widgets::float_panel(ui.painter(), th, shell);
+
+    widgets::float_header(ui, app, header, title, count, note);
+    widgets::hsep(ui.painter(), inner.left(), inner.right(), prompt.bottom() + 0.5, th);
+
     let (results, prev) = if preview {
-        let prev_w = (results_box.width() * 0.42).min(320.0).max(180.0);
-        let list_w = results_box.width() - widgets::FLOAT_GAP - prev_w;
-        let list_box = Rect::from_min_max(
-            results_box.min,
-            Pos2::new(results_box.left() + list_w, results_box.bottom()),
+        let contents_w = inner.width();
+        let prev_w = (contents_w * 0.42).min(320.0).max(180.0);
+        let list_w = contents_w - widgets::FLOAT_GAP - prev_w;
+        let list = Rect::from_min_max(
+            Pos2::new(inner.left(), list_top + widgets::FLOAT_INNER_PAD_Y),
+            Pos2::new(inner.left() + list_w, list_bottom - widgets::FLOAT_INNER_PAD_Y),
         );
         let prev_box = Rect::from_min_max(
-            Pos2::new(list_box.right() + widgets::FLOAT_GAP, results_box.top()),
-            results_box.max,
+            Pos2::new(list.right() + widgets::FLOAT_GAP, list_top),
+            Pos2::new(inner.right(), list_bottom),
         );
-        let list = widgets::float_frame_ex(
-            ui, app, list_box, Some(("Resultados", accent)),
-            count.map(|c| (c, muted)), footer.as_deref(), false,
+        // Columna de vista previa: etiqueta muda arriba y línea divisoria.
+        let label_h = widgets::float_label_h(ctx, app);
+        widgets::vsep(
+            ui.painter(),
+            list.right() + widgets::FLOAT_GAP / 2.0,
+            list_rect.top(),
+            list_rect.bottom(),
+            th,
         );
-        let prev = widgets::float_frame(ui, app, prev_box, Some("Vista previa"), false);
-        (list, Some(prev))
+        ui.painter().text(
+            Pos2::new(prev_box.left(), prev_box.top() + label_h / 2.0),
+            Align2::LEFT_CENTER,
+            "Vista previa",
+            app.ui_font(-2.0),
+            th.muted(),
+        );
+        let prev_rect = Rect::from_min_max(
+            Pos2::new(prev_box.left(), prev_box.top() + label_h + widgets::FLOAT_INNER_PAD_Y),
+            Pos2::new(prev_box.right(), list_bottom - widgets::FLOAT_INNER_PAD_Y),
+        );
+        (list, Some(prev_rect))
     } else {
-        let list = widgets::float_frame_ex(
-            ui, app, results_box, Some(("Resultados", accent)),
-            count.map(|c| (c, muted)), footer.as_deref(), false,
-        );
-        (list, None)
+        (list_rect, None)
     };
-    PickerBoxes { shell, prompt_box, prompt, results, preview: prev, hidden: more }
+    if let Some(text) = &footer {
+        let foot = Rect::from_min_max(
+            Pos2::new(inner.left(), list_bottom + widgets::FLOAT_GAP),
+            Pos2::new(inner.right(), panel_bottom - pad),
+        );
+        widgets::float_footer(ui, app, foot, text);
+    }
+    PickerBoxes { shell, prompt, results, preview: prev, hidden: more }
 }
 
-/// Prompt editable de Telescope: barra de acento, lupa y caret propio.
+/// Buscador del panel: lupa muda, texto y caret propio delgado en acento.
 /// El caret se dibuja al final del texto; si el campo está vacío va antes del
 /// placeholder y NO lo tapa (4 px de separación).
 pub(crate) fn picker_prompt(
@@ -619,14 +653,11 @@ pub(crate) fn picker_prompt(
 ) -> egui::Response {
     let th = &app.theme;
     let line_h = widgets::float_line_h(ui.ctx(), app);
-    let accent_x = inner.left() + widgets::FLOAT_PROMPT_ACCENT_X;
-    let icon_cx = accent_x + widgets::FLOAT_PROMPT_ACCENT_W
-        + widgets::FLOAT_PROMPT_ICON_GAP + widgets::FLOAT_ICON_W / 2.0;
     let icon = Rect::from_center_size(
-        Pos2::new(icon_cx, inner.center().y),
+        Pos2::new(inner.left() + widgets::FLOAT_ICON_CX, inner.center().y),
         vec2(widgets::FLOAT_ICON_W, widgets::FLOAT_ICON_W),
     );
-    let text_x = icon_cx + widgets::FLOAT_ICON_W / 2.0 + widgets::FLOAT_PROMPT_TEXT_GAP;
+    let text_x = inner.left() + widgets::FLOAT_TEXT_X;
     let field = Rect::from_min_max(
         Pos2::new(text_x, inner.top()),
         Pos2::new(inner.right(), inner.bottom()),
@@ -651,7 +682,7 @@ pub(crate) fn picker_prompt(
     let p = ui.painter();
     let t = ui.ctx().input(|i| i.time);
     let alpha: f32 = 0.55 + 0.45 * (t * 1.6).sin().max(0.0) as f32;
-    icons::search(p, icon, th.accent);
+    icons::search(p, icon, th.muted());
 
     let caret_x = if text.is_empty() {
         text_x
@@ -670,7 +701,10 @@ pub(crate) fn picker_prompt(
     );
     if text.is_empty() {
         p.text(
-            Pos2::new(caret_x + widgets::FLOAT_CARET_W + widgets::FLOAT_PROMPT_HINT_GAP, inner.center().y),
+            Pos2::new(
+                caret_x + widgets::FLOAT_PROMPT_ACCENT_W + widgets::FLOAT_PROMPT_HINT_GAP,
+                inner.center().y,
+            ),
             Align2::LEFT_CENTER, hint, app.ui_font(0.0), th.muted(),
         );
     }
@@ -679,19 +713,19 @@ pub(crate) fn picker_prompt(
 }
 
 /// Versión de sólo lectura del prompt (historial: el filtro lo escribe el
-/// terminal); mismo acento, lupa y columnas que el prompt editable.
+/// terminal); misma lupa muda y mismas columnas que el prompt editable.
 pub(crate) fn picker_prompt_text(app: &App, ui: &mut egui::Ui, inner: Rect, text: &str, hint: &str) {
     let th = &app.theme;
     let p = ui.painter();
     let line_h = widgets::float_line_h(ui.ctx(), app);
-    let accent_x = inner.left() + widgets::FLOAT_PROMPT_ACCENT_X;
-    let icon_cx = accent_x + widgets::FLOAT_PROMPT_ACCENT_W
-        + widgets::FLOAT_PROMPT_ICON_GAP + widgets::FLOAT_ICON_W / 2.0;
-    let text_x = icon_cx + widgets::FLOAT_ICON_W / 2.0 + widgets::FLOAT_PROMPT_TEXT_GAP;
+    let text_x = inner.left() + widgets::FLOAT_TEXT_X;
     icons::search(
         p,
-        Rect::from_center_size(Pos2::new(icon_cx, inner.center().y), vec2(widgets::FLOAT_ICON_W, widgets::FLOAT_ICON_W)),
-        th.accent,
+        Rect::from_center_size(
+            Pos2::new(inner.left() + widgets::FLOAT_ICON_CX, inner.center().y),
+            vec2(widgets::FLOAT_ICON_W, widgets::FLOAT_ICON_W),
+        ),
+        th.muted(),
     );
     let (label, color, caret_x) = if text.is_empty() {
         (hint, th.muted(), text_x)
@@ -709,28 +743,18 @@ pub(crate) fn picker_prompt_text(app: &App, ui: &mut egui::Ui, inner: Rect, text
         th.accent,
     );
     let label_x = if text.is_empty() {
-        caret_x + widgets::FLOAT_CARET_W + widgets::FLOAT_PROMPT_HINT_GAP
+        caret_x + widgets::FLOAT_PROMPT_ACCENT_W + widgets::FLOAT_PROMPT_HINT_GAP
     } else {
         caret_x
     };
     p.text(Pos2::new(label_x, inner.center().y), Align2::LEFT_CENTER, label, app.ui_font(0.0), color);
 }
 
-/// Fila plana de Telescope: caret `▶` a 8 px dentro del resaltado, luego 8 px,
-/// icono y texto. El resaltado lleva 6 px de inset y radio 4.
+/// Fila de la lista: resaltado como una tarjeta de la barra lateral (radio 6,
+/// a todo el ancho) y sin caret de selección.
 fn row(ui: &mut egui::Ui, app: &App, rect: Rect, selected: bool) -> (Rect, egui::Response) {
     let resp = ui.allocate_rect(rect, Sense::click());
-    widgets::float_row_bg(ui.painter(), app, rect, selected, resp.hovered());
-    let th = &app.theme;
-    if selected {
-        ui.painter().text(
-            Pos2::new(rect.left() + widgets::FLOAT_CARET_X, rect.center().y),
-            Align2::LEFT_CENTER,
-            "▶",
-            app.ui_bold(0.0),
-            th.accent,
-        );
-    }
+    widgets::float_row_bg(ui.painter(), &app.theme, rect, selected, resp.hovered());
     (rect, resp)
 }
 
@@ -1071,8 +1095,8 @@ fn node_picker(app: &mut App, ctx: &egui::Context) {
                 .show(ui, |ui| {
                     if visible.is_empty() {
                         ui.painter().text(
-                            boxes.results.left_top() + vec2(TEXT_X, row_h / 2.0),
-                            Align2::LEFT_CENTER,
+                            boxes.results.center(),
+                            Align2::CENTER_CENTER,
                             "No hay versiones que coincidan",
                             a.ui_font(0.0),
                             th.muted(),
@@ -1176,28 +1200,22 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
             _ => 0,
         };
         let count = format!("{idx}/{}", entries.len());
-        // El título del Prompt es la ruta navegada, con `~` y recorte por la
-        // izquierda para que nunca invada la nota del borde.
+        // El título de la cabecera es la ruta navegada, con `~` y recorte por
+        // la izquierda para que nunca invada el contador ni la nota.
         let prefix = "Directorios · ";
         let path_label = short_dir_path(&browse_dir);
-        let title_font = a.ui_bold(0.0);
         let label_font = a.ui_font(-1.0);
-        let measure = |text: &str, font: egui::FontId| {
-            ui.painter().layout_no_wrap(text.to_string(), font, th.foreground).size().x
+        let measure = |text: &str| {
+            ui.painter().layout_no_wrap(text.to_string(), label_font.clone(), th.muted()).size().x
         };
-        let prefix_w = measure(prefix, title_font.clone());
-        let note_w = note.map(|n| measure(n, label_font)).unwrap_or(0.0);
-        let title_w = prefix_w + measure(&path_label, title_font.clone());
-        let prompt_w = outer.width() - 2.0 * widgets::FLOAT_PAD;
-        let layout = widgets::float_right_label_layout(title_w, note_w, 0.0, prompt_w);
-        let max_title = if layout.top {
-            prompt_w - 2.0 * widgets::FLOAT_LABEL_INSET - 4.0 * widgets::FLOAT_LABEL_GAP
-                - widgets::FLOAT_LABEL_SLACK - note_w
-        } else {
-            prompt_w - 2.0 * widgets::FLOAT_LABEL_INSET - 2.0 * widgets::FLOAT_LABEL_GAP - note_w
-        };
+        let prefix_w = measure(prefix);
+        let inner_w = outer.width() - 2.0 * widgets::FLOAT_PAD;
+        let right_w = widgets::float_header_labels_w(
+            ui.painter(), &label_font, Some(&count), note,
+        );
+        let title_max = widgets::float_header_title_max(inner_w, right_w);
         let short = widgets::truncate_left(
-            ui.painter(), &path_label, title_font, th.accent, (max_title - prefix_w).max(0.0),
+            ui.painter(), &path_label, label_font, th.muted(), (title_max - prefix_w).max(0.0),
         );
         let title = format!("{prefix}{short}");
         let boxes = picker_boxes_impl(
@@ -1403,8 +1421,8 @@ fn branch_picker(app: &mut App, ctx: &egui::Context) {
                 .show(ui, |ui| {
                     if items.is_empty() {
                         ui.painter().text(
-                            boxes.results.left_top() + vec2(TEXT_X, row_h / 2.0),
-                            Align2::LEFT_CENTER,
+                            boxes.results.center(),
+                            Align2::CENTER_CENTER,
                             "No es un repositorio git",
                             a.ui_font(0.0),
                             th.muted(),
