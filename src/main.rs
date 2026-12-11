@@ -90,6 +90,13 @@ fn main() -> eframe::Result<()> {
     let hover_tooltip = args.iter().any(|a| a == "--hover-tooltip");
     // Modo de depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
     let hover_first_card = args.iter().any(|a| a == "--hover-first-card");
+    // Modo de depuración: avisos falsos en la primera tarjeta de pestaña.
+    let fake_card_warnings = args
+        .iter()
+        .position(|a| a == "--fake-card-warnings")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     // Modo de depuración: fuerza la barra lateral a la derecha (para capturas).
     let sidebar_right = args.iter().any(|a| a == "--sidebar-right");
     let open_new_menu = args.iter().any(|a| a == "--open-new-menu" || a == "--open-plus-menu" || a == "--open-closed-submenu");
@@ -248,6 +255,7 @@ fn main() -> eframe::Result<()> {
             app.debug_bell = open_bell;
             app.debug_hover_tooltip = hover_tooltip;
             app.debug_hover_first_card = hover_first_card;
+            app.debug_fake_card_warnings = fake_card_warnings;
             if sidebar_right {
                 app.settings.sidebar_side = model::SidebarSide::Right;
             }

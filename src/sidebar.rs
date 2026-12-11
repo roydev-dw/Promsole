@@ -35,7 +35,7 @@ const TITLE_INDENT: f32 = 22.0;
 /// Ancho del ícono de rama con su aire, y separación entre elementos de la fila de ruta.
 const BRANCH_ICON_W: f32 = 16.0;
 const PATH_GAP: f32 = 8.0;
-/// Desplazamiento del campo de búsqueda: su lupa cae sobre el `>_` de las
+/// Desplazamiento del campo de búsqueda: su lupa cae sobre el icono de sesión de las
 /// tarjetas (CARD_PAD + 7 de centro del ícono - 3 de centro de la lupa) y el
 /// placeholder (SEARCH_TEXT_X = 18) sobre la columna de los títulos.
 const SEARCH_INDENT: f32 = CARD_PAD + 4.0;
@@ -227,6 +227,9 @@ struct Row {
 
 /// Convierte los items puros en filas con la información que pinta la tarjeta.
 fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) -> Vec<(usize, Row)> {
+    // Depuración: `--fake-card-warnings N` pinta avisos falsos en la PRIMERA
+    // tarjeta de pestaña (una sola vez, aunque haya varias filas visibles).
+    let faked = std::cell::Cell::new(false);
     items
         .into_iter()
         .enumerate()
@@ -282,10 +285,15 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
                 .map(|c| c.lines().next().unwrap_or_default().trim().to_string())
                 .filter(|c| !c.is_empty());
             let last_block = pane.and_then(|p| p.blocks.len().checked_sub(1).map(|i| (i, &p.blocks[i])));
-            let warnings = match (pane, last_block) {
+            let mut warnings = match (pane, last_block) {
                 (Some(p), Some((i, b))) => block_warnings(ctx, p.id, i, b),
                 _ => 0,
             };
+            // Avisos falsos: sólo en la primera tarjeta de pestaña (no en workspaces).
+            if app.debug_fake_card_warnings > 0 && item.workspace.is_none() && !faked.get() {
+                warnings = app.debug_fake_card_warnings;
+                faked.set(true);
+            }
             let failed = last_block.and_then(|(_, b)| b.failed().then(|| b.exit_code.unwrap_or(1)));
             let bar = pane.and_then(|p| bar_for(p.is_running(), p.running.as_ref().and_then(|b| b.progress)));
             Some((
@@ -556,7 +564,6 @@ fn paint_git_changes(
 
 struct CardFonts {
     title: FontId,
-    icon: FontId,
     path: FontId,
     cmd: FontId,
     title_h: f32,
@@ -672,7 +679,9 @@ fn paint_card(
         let icon_rect = Rect::from_center_size(pos2(l + 7.0, y1), vec2(icons::ICON_SIZE, icons::ICON_SIZE));
         icons::layers(&p, icon_rect, icon_c);
     } else {
-        p.text(pos2(l, y1), Align2::LEFT_CENTER, ">_", f.icon.clone(), icon_c);
+        let session_bg = theme::mix(th.background, Color32::BLACK, 0.35);
+        let session_fg = if active { th.foreground } else { soft };
+        icons::session_badge(&p, pos2(l + 7.0, y1), session_bg, session_fg);
     }
     let text_x = l + TITLE_INDENT;
 
@@ -686,6 +695,14 @@ fn paint_card(
     // Los puntos de estado van en la columna de la ×, que los tapa al pasar el puntero.
     let close = widgets::close_rect_at(rect, y1);
     let dot_x = close.center().x;
+    let cy = y1;
+    let mut right_edge = if ind_label.is_some() {
+        // La etiqueta de texto se alinea con su borde derecho a la izquierda de la ×.
+        close.left() - 6.0
+    } else {
+        r
+    };
+
     let ind_slot = match (&ind, &ind_label) {
         (_, Some((t, c))) => p.layout_no_wrap(t.clone(), f.path.clone(), *c).size().x,
         (Indicator::ActiveDot, _) => r - dot_x + STATE_DOT_R,
@@ -693,25 +710,29 @@ fn paint_card(
         (Indicator::FinishDot(_), _) => r - dot_x + 3.5,
         _ => 0.0,
     };
-    let cy = y1;
+
     match &ind {
         Indicator::Warnings(_) | Indicator::Failed(_) => {
             if let Some((t, c)) = ind_label {
-                p.text(pos2(r, cy), Align2::RIGHT_CENTER, t, f.path.clone(), c);
+                p.text(pos2(right_edge, cy), Align2::RIGHT_CENTER, t, f.path.clone(), c);
+                right_edge -= ind_slot + 8.0;
             }
         }
         Indicator::ActiveDot => {
             p.circle_filled(pos2(dot_x, cy), STATE_DOT_R, th.success());
+            right_edge = r - (ind_slot + 8.0);
         }
         Indicator::RunningDot => {
             p.circle_filled(pos2(dot_x, cy), 3.0, th.accent);
+            right_edge = r - (ind_slot + 8.0);
         }
         Indicator::FinishDot(m) => {
             p.circle_filled(pos2(dot_x, cy), 3.5, finish_mark_color(th, *m));
+            right_edge = r - (ind_slot + 8.0);
         }
         Indicator::None => {}
     }
-    let mut right_edge = r - if ind_slot > 0.0 { ind_slot + 8.0 } else { 0.0 };
+
     // Workspace: contador de pestañas a la izquierda del indicador.
     if is_ws {
         let badge = if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) };
@@ -720,7 +741,7 @@ fn paint_card(
         right_edge -= bw + 8.0;
     }
     let title_c = if active { th.foreground } else { soft };
-    // El título nunca llega a la zona de la ×, aunque no haya indicador.
+    // El título nunca llega a la zona de la × ni del indicador.
     let title_edge = right_edge.min(close.left() - 4.0);
     let title = truncate_right(&p, &row.title, f.title.clone(), title_c, (title_edge - text_x).max(20.0));
     p.text(pos2(text_x, cy), Align2::LEFT_CENTER, title, f.title.clone(), title_c);
@@ -986,7 +1007,6 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
 
                     let fonts = CardFonts {
                         title: title_font,
-                        icon: app.ui_font(-1.0),
                         path: path_font,
                         cmd: cmd_font,
                         title_h,

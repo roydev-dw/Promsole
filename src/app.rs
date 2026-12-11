@@ -335,6 +335,8 @@ pub struct App {
     pub debug_hover_tooltip: bool,
     /// Depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
     pub debug_hover_first_card: bool,
+    /// Depuración: avisos falsos en la primera tarjeta de pestaña (0 = desactivado).
+    pub debug_fake_card_warnings: usize,
     /// Depuración: filtro de temas inicial en Configuración.
     pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
@@ -446,6 +448,7 @@ impl App {
             finish_marks: HashMap::new(),
             debug_hover_tooltip: false,
             debug_hover_first_card: false,
+            debug_fake_card_warnings: 0,
             debug_theme_filter: None,
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),

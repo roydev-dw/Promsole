@@ -281,6 +281,28 @@ pub fn layers(p: &egui::Painter, r: Rect, color: Color32) {
     p.rect_stroke(front, 2.0, s, egui::StrokeKind::Inside);
 }
 
+/// Sesión de terminal: chevron › grueso dentro de un cuadrado redondeado oscuro.
+/// - Cuadrado 16x16 centrado en `center`, radio 4.0, relleno `bg`, sin borde.
+/// - Chevron › centrado (corrido +0.5 px a la derecha): ancho 4.5 px, alto 8 px,
+///   trazo 2.0 px, color `fg`. Path de 3 puntos para unión limpia.
+pub fn session_badge(p: &egui::Painter, center: egui::Pos2, bg: Color32, fg: Color32) {
+    let size = 16.0;
+    let rect = Rect::from_center_size(center, vec2(size, size));
+    p.rect_filled(rect, 4.0, bg);
+    // Chevron: (cx-2.0, cy-4.0) → (cx+2.5, cy) → (cx-2.0, cy+4.0)
+    let cx = center.x + 0.5;
+    let cy = center.y;
+    let s = Stroke::new(2.0, fg);
+    p.add(egui::Shape::line(
+        vec![
+            pos2(cx - 2.0, cy - 4.0),
+            pos2(cx + 2.5, cy),
+            pos2(cx - 2.0, cy + 4.0),
+        ],
+        s,
+    ));
+}
+
 /// Llave inglesa en contorno: cabeza redonda con boca en U (que la distingue
 /// de una lupa) y mango con punta redondeada, en diagonal.
 /// Aporte de @jonathanleivag (PR #1). La barra superior usa `gear`.
