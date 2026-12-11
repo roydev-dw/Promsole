@@ -1,5 +1,6 @@
 //! Paleta de comandos, historial, completions, selector de temas y renombrar
-//! pestaña, todos como ventanas flotantes estilo Telescope (LazyVim).
+//! pestaña, todos como paneles flotantes de una sola pieza, con el lenguaje
+//! visual de las tarjetas de la barra lateral.
 
 use egui::{Align2, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, vec2};
 
@@ -40,19 +41,11 @@ fn fuzzy(hay: &str, needle: &str) -> Option<i32> {
 const TEXT_X: f32 = widgets::FLOAT_TEXT_X;
 const ICON_CX: f32 = widgets::FLOAT_ICON_CX;
 
-/// Fila plana con selection caret de Telescope y CursorLine en el fondo.
+/// Fila de lista: resaltado como una tarjeta de la barra lateral (radio 6, a
+/// todo el ancho de la lista) y sin caret de selección.
 fn row(ui: &mut egui::Ui, app: &App, r: Rect, selected: bool) -> (Rect, egui::Response) {
     let resp = ui.allocate_rect(r, Sense::click());
-    widgets::float_row_bg(ui.painter(), app, r, selected, resp.hovered());
-    if selected {
-        ui.painter().text(
-            Pos2::new(r.left() + widgets::FLOAT_CARET_X, r.center().y),
-            Align2::LEFT_CENTER,
-            "▶",
-            app.ui_bold(0.0),
-            app.theme.accent,
-        );
-    }
+    widgets::float_row_bg(ui.painter(), &app.theme, r, selected, resp.hovered());
     (r, resp)
 }
 
@@ -252,8 +245,8 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                         }
                         if items.is_empty() {
                             ui.painter().text(
-                                boxes.results.left_top() + vec2(TEXT_X, row_h / 2.0),
-                                Align2::LEFT_CENTER,
+                                boxes.results.center(),
+                                Align2::CENTER_CENTER,
                                 "No hay comandos que coincidan",
                                 a.ui_font(0.0),
                                 th.muted(),
@@ -398,8 +391,8 @@ fn history_menu(app: &mut App, ctx: &egui::Context) {
                         }
                         if entries.is_empty() {
                             ui.painter().text(
-                                boxes.results.left_top() + vec2(TEXT_X, row_h / 2.0),
-                                Align2::LEFT_CENTER,
+                                boxes.results.center(),
+                                Align2::CENTER_CENTER,
                                 "Sin coincidencias en el historial",
                                 a.ui_font(0.0),
                                 th.muted(),
@@ -424,7 +417,13 @@ fn completions_menu(app: &mut App, ctx: &egui::Context) {
     let (items, selected, from) = (items.clone(), *selected, *replace_from);
     let (pane, input_top) = menu_anchor(app, ctx);
     let row_h = widgets::float_row_h(ctx, app);
-    let r = completions_menu_rect(pane, input_top, items.len(), row_h, widgets::float_plain_overhead());
+    let r = completions_menu_rect(
+        pane,
+        input_top,
+        items.len(),
+        row_h,
+        widgets::float_plain_overhead(ctx, app),
+    );
     let mut pick: Option<String> = None;
     let q = app.focused_pane().map(|p| p.input.clone()).unwrap_or_default();
     let a: &App = app;
@@ -435,11 +434,22 @@ fn completions_menu(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(r.size(), Sense::hover());
             let count = format!("{}/{}", if items.is_empty() { 0 } else { selected + 1 }, items.len());
-            // Panel opaco con sombra y caja única con título/conteo en el borde.
+            // Panel único: cabecera con título y conteo, y la lista debajo.
             widgets::float_panel(ui.painter(), &th, outer);
-            let rows_r = widgets::float_frame_ex(
-                ui, a, outer,
-                Some(("Completado", th.accent)), Some((&count, th.muted())), None, true,
+            let pad = widgets::FLOAT_PAD;
+            let inner = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, outer.top() + pad),
+                Pos2::new(outer.right() - pad, outer.bottom() - pad),
+            );
+            let header = Rect::from_min_max(
+                inner.left_top(),
+                Pos2::new(inner.right(), inner.top() + widgets::float_header_h(ctx, a)),
+            );
+            widgets::float_header(ui, a, header, "Completado", Some(&count), None);
+            widgets::hsep(ui.painter(), inner.left(), inner.right(), header.bottom() + 0.5, &th);
+            let rows_r = Rect::from_min_max(
+                Pos2::new(inner.left(), header.bottom() + widgets::FLOAT_GAP + widgets::FLOAT_INNER_PAD_Y),
+                Pos2::new(inner.right(), inner.bottom() - widgets::FLOAT_INNER_PAD_Y),
             );
             ui.scope_builder(UiBuilder::new().max_rect(rows_r), |ui| {
                 egui::ScrollArea::vertical()
@@ -457,6 +467,15 @@ fn completions_menu(app: &mut App, ctx: &egui::Context) {
                             if resp.clicked() {
                                 pick = Some(it.clone());
                             }
+                        }
+                        if items.is_empty() {
+                            ui.painter().text(
+                                rows_r.center(),
+                                Align2::CENTER_CENTER,
+                                "Sin coincidencias",
+                                a.ui_font(0.0),
+                                th.muted(),
+                            );
                         }
                     });
             });
@@ -589,8 +608,8 @@ fn themes(app: &mut App, ctx: &egui::Context) {
                         }
                         if filtered.is_empty() {
                             ui.painter().text(
-                                boxes.results.left_top() + vec2(TEXT_X, row_h / 2.0),
-                                Align2::LEFT_CENTER,
+                                boxes.results.center(),
+                                Align2::CENTER_CENTER,
                                 "No hay temas que coincidan.",
                                 a.ui_font(0.0),
                                 th.muted(),
@@ -661,8 +680,7 @@ fn rename(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let (enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
     let width = 340.0_f32.min(screen.width() - 24.0);
-    let height = widgets::float_prompt_box_h(ctx, app)
-        + widgets::FLOAT_PAD_TOP + widgets::FLOAT_PAD;
+    let height = widgets::float_form_h(ctx, app);
     let x = screen.center().x - width / 2.0;
     let y = screen.top() + screen.height() * 0.22;
     let a: &App = app;
@@ -672,18 +690,33 @@ fn rename(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            // Panel con aire y una sola caja: título y pie incrustados en el borde.
+            // Panel con cabecera, buscador y pie: una sola pieza, sin cajas.
             widgets::float_panel(ui.painter(), &th, outer);
-            let box_rect = Rect::from_min_max(
-                Pos2::new(outer.left() + widgets::FLOAT_PAD, outer.top() + widgets::FLOAT_PAD_TOP),
-                Pos2::new(outer.right() - widgets::FLOAT_PAD, outer.bottom() - widgets::FLOAT_PAD),
+            let pad = widgets::FLOAT_PAD;
+            let header = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, outer.top() + pad),
+                Pos2::new(outer.right() - pad, outer.top() + pad + widgets::float_header_h(ctx, a)),
             );
-            let inner = widgets::float_frame_ex(
-                ui, a, box_rect,
-                Some(("Renombrar", th.accent)), None,
-                Some("Enter guardar · vacío restablece · Esc cancelar"), true,
+            widgets::float_header(ui, a, header, "Renombrar", None, None);
+            let search_top = header.bottom() + widgets::FLOAT_GAP;
+            let search = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, search_top),
+                Pos2::new(outer.right() - pad, search_top + widgets::float_prompt_box_h(ctx, a)),
             );
-            picker_prompt(a, ui, inner, &mut t, "Nombre de la pestaña…", Id::new("rename_tab"));
+            widgets::hsep(
+                ui.painter(),
+                outer.left() + pad,
+                outer.right() - pad,
+                search.bottom() + 0.5,
+                &th,
+            );
+            let foot_top = outer.bottom() - pad - widgets::float_footer_h(ctx, a);
+            let foot = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, foot_top),
+                Pos2::new(outer.right() - pad, outer.bottom() - pad),
+            );
+            widgets::float_footer(ui, a, foot, "Enter guardar · vacío restablece · Esc cancelar");
+            picker_prompt(a, ui, search, &mut t, "Nombre de la pestaña…", Id::new("rename_tab"));
         });
     if let Overlay::RenameTab { text, .. } = &mut app.overlay {
         *text = t.clone();
@@ -708,8 +741,7 @@ fn rename_workspace(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let (enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
     let width = 340.0_f32.min(screen.width() - 24.0);
-    let height = widgets::float_prompt_box_h(ctx, app)
-        + widgets::FLOAT_PAD_TOP + widgets::FLOAT_PAD;
+    let height = widgets::float_form_h(ctx, app);
     let x = screen.center().x - width / 2.0;
     let y = screen.top() + screen.height() * 0.22;
     let a: &App = app;
@@ -720,16 +752,33 @@ fn rename_workspace(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             widgets::float_panel(ui.painter(), &th, outer);
-            let box_rect = Rect::from_min_max(
-                Pos2::new(outer.left() + widgets::FLOAT_PAD, outer.top() + widgets::FLOAT_PAD_TOP),
-                Pos2::new(outer.right() - widgets::FLOAT_PAD, outer.bottom() - widgets::FLOAT_PAD),
+            let pad = widgets::FLOAT_PAD;
+            let header = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, outer.top() + pad),
+                Pos2::new(outer.right() - pad, outer.top() + pad + widgets::float_header_h(ctx, a)),
             );
-            let inner = widgets::float_frame_ex(
-                ui, a, box_rect,
-                Some(("Renombrar workspace", th.accent)), None,
-                Some("Enter guardar · vacío restablece · Esc cancelar"), true,
+            widgets::float_header(ui, a, header, "Renombrar workspace", None, None);
+            let search_top = header.bottom() + widgets::FLOAT_GAP;
+            let search = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, search_top),
+                Pos2::new(outer.right() - pad, search_top + widgets::float_prompt_box_h(ctx, a)),
             );
-            picker_prompt(a, ui, inner, &mut t, "Nombre del workspace…", Id::new("rename_workspace_input"));
+            widgets::hsep(
+                ui.painter(),
+                outer.left() + pad,
+                outer.right() - pad,
+                search.bottom() + 0.5,
+                &th,
+            );
+            let foot_top = outer.bottom() - pad - widgets::float_footer_h(ctx, a);
+            let foot = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, foot_top),
+                Pos2::new(outer.right() - pad, outer.bottom() - pad),
+            );
+            widgets::float_footer(ui, a, foot, "Enter guardar · vacío restablece · Esc cancelar");
+            picker_prompt(
+                a, ui, search, &mut t, "Nombre del workspace…", Id::new("rename_workspace_input"),
+            );
         });
     if let Overlay::RenameWorkspace { text, .. } = &mut app.overlay {
         *text = t.clone();

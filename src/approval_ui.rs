@@ -144,8 +144,6 @@ fn more_rows_label(n: usize) -> Option<String> {
     }
 }
 
-/// Aire extra sobre la primera línea: el título del borde queda muy cerca.
-const TOP_GAP: f32 = 4.0;
 /// Separación entre el título del pedido y la línea de la carpeta.
 const LINE_GAP: f32 = 4.0;
 /// Separación entre la carpeta y el bloque del comando.
@@ -268,7 +266,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
 
     let width = 560.0_f32.min(screen.width() - 24.0);
-    let content_w = width - 2.0 * widgets::FLOAT_PAD - 2.0 * widgets::FLOAT_INNER_PAD_X;
+    let pad = widgets::FLOAT_PAD;
+    let content_w = width - 2.0 * pad;
     let bold = app.ui_bold(0.0);
     let body = app.ui_font(0.0);
     let small = app.ui_font(-1.0);
@@ -341,8 +340,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let btn_h = ctx.fonts_mut(|f| f.layout_no_wrap("M".into(), body.clone(), Color32::WHITE).size().y) + 2.0 * BTN_PAD_Y;
 
     let block_total = if has_block { BLOCK_GAP + block_h + more_h } else { 0.0 };
-    let content_h = TOP_GAP + heading.size().y + LINE_GAP + folder.size().y + target_h + block_total + BUTTONS_GAP + btn_h;
-    let height = content_h + 2.0 * widgets::FLOAT_INNER_PAD_Y + widgets::FLOAT_PAD_TOP + widgets::FLOAT_PAD;
+    // Cabecera (título del cuadro + contador de la cola) y regla bajo ella.
+    let content_h = heading.size().y + LINE_GAP + folder.size().y + target_h + block_total + BUTTONS_GAP + btn_h;
+    let height = widgets::float_header_h(ctx, app) + widgets::FLOAT_GAP + content_h + 2.0 * pad;
     let x = screen.center().x - width / 2.0;
     let y = (screen.top() + screen.height() * 0.22)
         .min(screen.bottom() - height - 12.0)
@@ -366,20 +366,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            widgets::float_panel(ui.painter(), &th, outer);
-            let box_rect = Rect::from_min_max(
-                Pos2::new(outer.left() + widgets::FLOAT_PAD, outer.top() + widgets::FLOAT_PAD_TOP),
-                Pos2::new(outer.right() - widgets::FLOAT_PAD, outer.bottom() - widgets::FLOAT_PAD),
-            );
             let counter = counter_label(len);
-            let inner = widgets::float_frame_ex(
-                ui, a, box_rect,
-                Some(("Control remoto", th.accent)),
-                counter.as_deref().map(|c| (c, th.muted())),
-                None, true,
+            let header = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, outer.top() + pad),
+                Pos2::new(outer.right() - pad, outer.top() + pad + widgets::float_header_h(ui.ctx(), a)),
+            );
+            widgets::float_panel(ui.painter(), &th, outer);
+            widgets::float_header(ui, a, header, "Control remoto", counter.as_deref(), None);
+            widgets::hsep(ui.painter(), header.left(), header.right(), header.bottom() + 0.5, &th);
+            // Contenido bajo la cabecera (su ancho es el de la zona útil del panel).
+            let inner = Rect::from_min_max(
+                Pos2::new(header.left(), header.bottom() + widgets::FLOAT_GAP),
+                Pos2::new(header.right(), header.bottom() + widgets::FLOAT_GAP),
             );
             let p = ui.painter().clone();
-            let mut cy = inner.top() + TOP_GAP;
+            let mut cy = inner.top();
             let hh = heading.size().y;
             p.galley(Pos2::new(inner.left(), cy), heading.clone(), th.foreground);
             cy += hh + LINE_GAP;
@@ -463,7 +464,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     let fill = if hovered { theme::mix(th.accent, th.foreground, 0.12) } else { th.accent };
                     (fill, fill, widgets::readable_on(fill, th.background))
                 } else {
-                    let base = widgets::nvim_float_bg(&th);
+                    let base = th.surface();
                     let color = if b.choice == Choice::AllowAll { th.accent } else { th.foreground };
                     let fill = if hovered { theme::mix(base, color, 0.12) } else { base };
                     (fill, theme::mix(th.border(), color, 0.35), color)

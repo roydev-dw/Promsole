@@ -612,7 +612,7 @@ fn pill(
     let bg = if primary {
         if resp.hovered() { theme::mix(th.accent, Color32::WHITE, 0.15) } else { th.accent }
     } else if resp.hovered() {
-        theme::mix(widgets::nvim_float_bg(th), th.foreground, 0.10)
+        theme::mix(th.surface(), th.foreground, 0.10)
     } else {
         Color32::TRANSPARENT
     };
@@ -700,8 +700,8 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(pos)
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            widgets::float_shadow(ui.painter(), outer, 6.0);
-            let _ = widgets::float_frame(ui, app, outer, None, true);
+            // Mismo panel que el resto de los flotantes: superficie, borde y radio 8.
+            widgets::float_panel(ui.painter(), &th, outer);
             let x = outer.left() + PAD;
             let mut y = outer.top() + PAD;
             ui.painter().text(
@@ -892,8 +892,8 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(pos)
         .show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(vec2(W, height), Sense::hover());
-            widgets::float_shadow(ui.painter(), outer, 6.0);
-            let _ = widgets::float_frame(ui, app, outer, None, true);
+            // Mismo panel que el resto de los flotantes: superficie, borde y radio 8.
+            widgets::float_panel(ui.painter(), &th, outer);
             let x = outer.left() + PAD;
             let mut y = outer.top() + PAD;
             for (g, gap) in &texts {

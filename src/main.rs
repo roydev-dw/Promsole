@@ -78,8 +78,7 @@ fn main() -> eframe::Result<()> {
     let demo_workspace = args.iter().any(|a| a == "--demo-workspace");
     // Modo de depuración: pedidos de control remoto falsos en el cuadro de
     // confirmación (`--demo-approval [1|2|3|long|close|multi|open]`).
-    // Solo en builds de depuración: en release no se puede encolar nada falso.
-    #[cfg(debug_assertions)]
+    // También en release: las capturas se toman con el binario de release.
     let demo_approval = args.iter().position(|a| a == "--demo-approval").map(|i| {
         args.get(i + 1).filter(|v| !v.starts_with("--")).cloned().unwrap_or_else(|| "3".to_string())
     });
@@ -112,6 +111,15 @@ fn main() -> eframe::Result<()> {
             "branch" => Some(app::PickerKind::Branch),
             _ => None,
         });
+
+    // Modo de depuración: abre un overlay (paleta, temas, historial o
+    // renombrar) tras un puñado de cuadros, para capturas.
+    let debug_overlay = args
+        .iter()
+        .position(|a| a == "--open-overlay")
+        .and_then(|i| args.get(i + 1))
+        .filter(|v| !v.starts_with("--"))
+        .and_then(|v| app::App::open_debug_overlay(v));
 
     // Modo de depuración: abre directamente una sección de Configuración.
     let open_settings = args
@@ -231,6 +239,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
             let mut app = app::App::new(cc, screenshot, run_cmds, debug_picker, settings_scroll);
+            app.debug_overlay = debug_overlay;
             if debug_split {
                 app.do_action(app::Action::SplitRight, &cc.egui_ctx);
             }
@@ -270,7 +279,6 @@ fn main() -> eframe::Result<()> {
                 app.updates.watching = true;
                 app.updates.auto_restart = true;
             }
-            #[cfg(debug_assertions)]
             if let Some(spec) = &demo_approval {
                 app.demo_approval(spec);
             }

@@ -323,6 +323,9 @@ pub struct App {
     pub picker_opened_frame: u32,
     /// Bandera de depuración: abre un selector tras 60 cuadros.
     debug_picker: Option<PickerKind>,
+    /// Bandera de depuración: abre un overlay (paleta, temas, historial o
+    /// renombrar) tras 70 cuadros, para las capturas.
+    pub debug_overlay: Option<Overlay>,
     /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
     pub debug_new_menu: bool,
     pub debug_closed_submenu: bool,
@@ -440,6 +443,7 @@ impl App {
             picker_rect: None,
             picker_opened_frame: 0,
             debug_picker,
+            debug_overlay: None,
             debug_new_menu: false,
             debug_closed_submenu: false,
             bell_open: false,
@@ -601,6 +605,22 @@ impl App {
             self.overlay,
             Overlay::None | Overlay::History { .. } | Overlay::Completions { .. }
         )
+    }
+
+    /// Abre un overlay de depuración (paleta, temas, historial o renombrar) con
+    /// el estado inicial que necesita cada uno.
+    pub fn open_debug_overlay(overlay: &str) -> Option<Overlay> {
+        match overlay {
+            "palette" => Some(Overlay::Palette { query: String::new(), selected: 0 }),
+            "themes" => Some(Overlay::Themes {
+                selected: 0,
+                query: String::new(),
+                original: String::new(),
+            }), // `original` se fija al abrir (tema en uso)
+            "history" => Some(Overlay::History { query: String::new(), selected: 0 }),
+            "rename" => Some(Overlay::RenameTab { index: 0, text: String::new() }),
+            _ => None,
+        }
     }
 
     /// Abre uno de los selectores de contexto anclado en su chip.
@@ -1171,7 +1191,6 @@ impl App {
     /// `multi` (script de muchas líneas con espacios y tabs, y después abrir
     /// una pestaña sin comando) u `open` (solo abrir una pestaña).
     /// Los pedidos apuntan a una pestaña inexistente: aprobarlos no hace nada.
-    #[cfg(debug_assertions)]
     pub fn demo_approval(&mut self, spec: &str) {
         use crate::control::approval::target_label;
         let home = dirs::home_dir().unwrap_or_default();
@@ -2559,6 +2578,29 @@ impl eframe::App for App {
             if self.frames >= 60 && self.overlay == Overlay::None {
                 self.open_picker(kind);
                 self.debug_picker = None;
+            }
+        }
+        // Modo de depuración: abre un overlay tras ~70 cuadros para capturas.
+        if let Some(ov) = self.debug_overlay.clone() {
+            if self.frames >= 70 && self.overlay == Overlay::None {
+                self.overlay = match ov {
+                    // El selector de temas parte del tema en uso, para que Esc
+                    // pueda volver a él.
+                    Overlay::Themes { .. } => {
+                        let selected = theme::themes()
+                            .iter()
+                            .position(|t| t.name == self.theme.name)
+                            .unwrap_or(0);
+                        Overlay::Themes {
+                            selected,
+                            query: String::new(),
+                            original: self.theme.name.to_string(),
+                        }
+                    }
+                    otro => otro,
+                };
+                self.debug_overlay = None;
+                self.focus_input = false;
             }
         }
         if self.debug_bell && self.frames >= 60 {
