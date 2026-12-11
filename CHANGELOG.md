@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.21
+
+- Ahora puedes elegir en qué lado va la barra lateral: Configuración → Apariencia → «Posición de la barra lateral» (Izquierda o Derecha). También desde la paleta con «Mover barra lateral a la derecha/izquierda».
+- La × para cerrar de las tarjetas de la barra lateral ya no queda pegada al borde: tiene 8 px de margen y los puntos de estado se alinean con ella.
+
 ## 0.1.20
 
 - Nuevo diseño de bloques: cada comando es una tarjeta con la ruta · rama, el estado (● en curso, ✓ o ✗ salida N) y la duración. Los comandos sin salida, como cd, quedan como filas compactas.
