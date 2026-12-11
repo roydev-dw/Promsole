@@ -27,7 +27,8 @@ const CHANGELOG_URL: &str = "https://raw.githubusercontent.com/roydev-dw/promsol
 const NULL_SINK: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_SINK: &str = "/dev/null";
-const CHECK_EVERY_SECS: i64 = 6 * 60 * 60;
+/// Cada cuánto consultar si hay versión nueva: 10 minutos.
+const CHECK_EVERY_SECS: i64 = 10 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const DISK_POLL: Duration = Duration::from_secs(5);
 /// Revisión del disco cuando nadie presionó «Actualizar» (p. ej. `brew upgrade` a mano).
