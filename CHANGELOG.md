@@ -1,5 +1,12 @@
 # Novedades de Promsole
 
+## 0.1.22
+
+- Menús rediseñados con estilo de tarjeta (selectores de Node, directorios y ramas, paleta, historial, autocompletado, temas, renombrar y aprobación) y navegación completa con teclado: ↑/↓ con ciclo, Ctrl+P/N, Re Pág/Av Pág, Inicio/Fin, Enter o Tab para elegir y Esc para cerrar.
+- `clear` (también `cls` y `reset`) ahora borra el contenido anterior y deja sólo el prompt.
+- En la confirmación del control remoto puedes mover el foco entre botones con ←/→ o Tab.
+- Promsole busca actualizaciones cada 10 minutos.
+
 ## 0.1.21
 
 - Ahora puedes elegir en qué lado va la barra lateral: Configuración → Apariencia → «Posición de la barra lateral» (Izquierda o Derecha). También desde la paleta con «Mover barra lateral a la derecha/izquierda».

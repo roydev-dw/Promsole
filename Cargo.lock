@@ -3139,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "promsole"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "block2 0.6.2",
  "chrono",
