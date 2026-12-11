@@ -86,6 +86,8 @@ fn main() -> eframe::Result<()> {
 
     // Modo de depuración: workspace con una sola pestaña.
     let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
+    // Modo de depuración: renombra la pestaña activa con este nombre.
+    let demo_rename = args.iter().position(|a| a == "--demo-rename").and_then(|i| args.get(i + 1)).cloned();
     // Modo de depuración: abre el menú del + de la barra lateral.
     let hover_tooltip = args.iter().any(|a| a == "--hover-tooltip");
     // Modo de depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
@@ -256,6 +258,10 @@ fn main() -> eframe::Result<()> {
             }
             if demo_workspace {
                 app.demo_workspace(&cc.egui_ctx);
+            }
+            if let Some(name) = &demo_rename {
+                let a = app.active;
+                app.tabs[a].custom_title = Some(name.clone());
             }
             if demo_workspace_single {
                 app.demo_workspace_single(&cc.egui_ctx);

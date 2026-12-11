@@ -2599,6 +2599,11 @@ impl eframe::App for App {
                             original: self.theme.name.to_string(),
                         }
                     }
+                    // Renombrar abre sobre la pestaña activa (no la 0).
+                    Overlay::RenameTab { .. } => {
+                        let text = self.tab_title(&self.tabs[self.active]);
+                        Overlay::RenameTab { index: self.active, text }
+                    }
                     otro => otro,
                 };
                 self.debug_overlay = None;

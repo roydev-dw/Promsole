@@ -307,7 +307,7 @@ pub const FLOAT_TEXT_X: f32 = FLOAT_INNER_PAD_X + FLOAT_ICON_W + FLOAT_ICON_GAP;
 /// Grosor del caret propio del buscador y del placeholder.
 pub const FLOAT_PROMPT_ACCENT_W: f32 = 2.0;
 /// Hueco entre el caret dibujado y el placeholder cuando el campo está vacío.
-pub const FLOAT_PROMPT_HINT_GAP: f32 = 4.0;
+pub const FLOAT_PROMPT_HINT_GAP: f32 = 1.0;
 
 /// Altura de la celda del terminal (para filas y prompt).
 fn float_cell_h(ctx: &egui::Context, font: FontId) -> f32 {

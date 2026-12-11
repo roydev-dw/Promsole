@@ -488,7 +488,7 @@ fn popup(
     );
     let row_h = widgets::float_row_h(ctx, app);
     let content_h = rows.min(MAX_ROWS_VISIBLE) as f32 * row_h;
-    let h = (content_h + widgets::float_overhead(ctx, app) + preview_strip_h(ctx, app, preview))
+    let h = (content_h + widgets::float_overhead(ctx, app))
         .min((pane.height() - 2.0 * margin).max(row_h * 3.0))
         .min(MAX_POPUP_H);
     let bottom = (chip.top() - widgets::FLOAT_TO_STATUS_GAP)
@@ -535,13 +535,6 @@ pub(crate) fn picker_boxes(
     picker_boxes_impl(ui, app, outer, title, count, total, preview, note, widgets::FLOAT_HELP)
 }
 
-/// Alto extra de las columnas cuando hay vista previa: la etiqueta de la
-/// columna ocupa una franja sobre las filas de AMBAS columnas, así las dos
-/// arrancan a la misma altura.
-pub(crate) fn preview_strip_h(ctx: &egui::Context, app: &App, preview: bool) -> f32 {
-    if preview { widgets::float_label_h(ctx, app) } else { 0.0 }
-}
-
 /// Variante con la ayuda del pie elegida por el llamador (de más larga a más corta).
 #[allow(clippy::too_many_arguments)]
 fn picker_boxes_impl(
@@ -576,18 +569,17 @@ fn picker_boxes_impl(
     );
     // Lista (y vista previa) hasta dejar sitio para el pie.
     let list_top = prompt.bottom() + widgets::FLOAT_GAP;
-    let strip = preview_strip_h(ctx, app, preview);
     // El pie reserva su sitio antes de repartir filas: así `float_fit_rows`
     // devuelve justo las que pidió el llamador y el panel no crece ni corta.
     let footer_reserve = widgets::FLOAT_GAP + widgets::float_footer_h(ctx, app);
     // Al menos una fila de alto: el estado vacío necesita su propio espacio.
-    let fit = widgets::float_fit_rows(inner.bottom() - list_top - footer_reserve - strip, row_h).max(1);
+    let fit = widgets::float_fit_rows(inner.bottom() - list_top - footer_reserve, row_h).max(1);
     let more = total.saturating_sub(fit);
     crate::listnav::set_page_rows(ctx, fit);
-    let list_bottom = list_top + widgets::float_box_h(fit, row_h) + strip;
+    let list_bottom = list_top + widgets::float_box_h(fit, row_h);
     // Área visible de las filas: sin el aire vertical de arriba y de abajo, que
     // es el que garantiza que el panel no deje hueco bajo la última fila.
-    let rows_top = list_top + widgets::FLOAT_INNER_PAD_Y + strip;
+    let rows_top = list_top + widgets::FLOAT_INNER_PAD_Y;
     let rows_bottom = list_bottom - widgets::FLOAT_INNER_PAD_Y;
     let more_text = if more > 0 { format!("↓ {more} más") } else { String::new() };
     let has_footer = widgets::float_footer_has_text(
@@ -628,12 +620,10 @@ fn picker_boxes_impl(
             list_bottom
         };
         widgets::vsep(ui.painter(), sep_x, prompt.bottom() + 0.5, sep_bottom, th);
-        // Etiqueta alineada con los iconos de sus elementos.
+        // Etiqueta en la fila de cabecera, sobre su columna y alineada con los
+        // iconos de sus elementos.
         ui.painter().text(
-            Pos2::new(
-                prev_left + widgets::FLOAT_INNER_PAD_X,
-                list_top + widgets::FLOAT_INNER_PAD_Y + strip / 2.0,
-            ),
+            Pos2::new(prev_left + widgets::FLOAT_INNER_PAD_X, header.center().y),
             Align2::LEFT_CENTER,
             "Vista previa",
             app.ui_font(-2.0),
@@ -705,8 +695,10 @@ pub(crate) fn picker_prompt(
     let alpha: f32 = 0.55 + 0.45 * (t * 1.6).sin().max(0.0) as f32;
     icons::search(p, icon, th.muted());
 
+    // Vacío: el caret va justo a la izquierda del placeholder, que arranca en
+    // la misma x que el texto escrito y el de las filas.
     let caret_x = if text.is_empty() {
-        text_x
+        text_x - widgets::FLOAT_PROMPT_ACCENT_W - widgets::FLOAT_PROMPT_HINT_GAP
     } else {
         text_x + p.layout_no_wrap(
             text.clone(), app.ui_font(0.0), th.foreground,
@@ -722,10 +714,7 @@ pub(crate) fn picker_prompt(
     );
     if text.is_empty() {
         p.text(
-            Pos2::new(
-                caret_x + widgets::FLOAT_PROMPT_ACCENT_W + widgets::FLOAT_PROMPT_HINT_GAP,
-                inner.center().y,
-            ),
+            Pos2::new(text_x, inner.center().y),
             Align2::LEFT_CENTER, hint, app.ui_font(0.0), th.muted(),
         );
     }
@@ -749,7 +738,7 @@ pub(crate) fn picker_prompt_text(app: &App, ui: &mut egui::Ui, inner: Rect, text
         th.muted(),
     );
     let (label, color, caret_x) = if text.is_empty() {
-        (hint, th.muted(), text_x)
+        (hint, th.muted(), text_x - widgets::FLOAT_PROMPT_ACCENT_W - widgets::FLOAT_PROMPT_HINT_GAP)
     } else {
         (text, th.foreground, text_x + p.layout_no_wrap(
             text.to_string(), app.ui_font(0.0), th.foreground,
@@ -763,11 +752,7 @@ pub(crate) fn picker_prompt_text(app: &App, ui: &mut egui::Ui, inner: Rect, text
         0.0,
         th.accent,
     );
-    let label_x = if text.is_empty() {
-        caret_x + widgets::FLOAT_PROMPT_ACCENT_W + widgets::FLOAT_PROMPT_HINT_GAP
-    } else {
-        caret_x
-    };
+    let label_x = text_x;
     p.text(Pos2::new(label_x, inner.center().y), Align2::LEFT_CENTER, label, app.ui_font(0.0), color);
 }
 

@@ -1,5 +1,10 @@
 # Novedades de Promsole
 
+## 0.1.23
+
+- Ya puedes renombrar las pestañas dentro de un workspace: doble clic sobre la pestaña o clic derecho → «Renombrar pestaña».
+- Menús con texto y columnas alineados: el placeholder del buscador arranca donde el texto de las filas, y en el selector de directorios la lista y la vista previa empiezan a la misma altura.
+
 ## 0.1.22
 
 - Menús rediseñados con estilo de tarjeta (selectores de Node, directorios y ramas, paleta, historial, autocompletado, temas, renombrar y aprobación) y navegación completa con teclado: ↑/↓ con ciclo, Ctrl+P/N, Re Pág/Av Pág, Inicio/Fin, Enter o Tab para elegir y Esc para cerrar.

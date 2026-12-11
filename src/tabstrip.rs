@@ -50,6 +50,7 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     let mut clicked: Option<u64> = None;
     let mut close: Option<u64> = None;
     let mut ungroup: Option<u64> = None;
+    let mut rename: Option<u64> = None;
     let mut plus = false;
     let mut pending_move: Option<(u64, usize)> = None;
 
@@ -178,7 +179,8 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                 p.text(
                     egui::pos2(tr.left() + PAD_X, tr.center().y),
                     Align2::LEFT_CENTER,
-                    ">_",
+                    // Mismo ❯ angosto que las tarjetas de la barra lateral.
+                    "❯",
                     font.clone(),
                     if active { th.accent } else { th.muted() },
                 );
@@ -194,6 +196,10 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                 }
                 resp.context_menu(|ui| {
                     ui.set_min_width(170.0);
+                    if ui.button("Renombrar pestaña").clicked() {
+                        rename = Some(id);
+                        ui.close();
+                    }
                     if ui.button("Sacar del workspace").clicked() {
                         ungroup = Some(id);
                         ui.close();
@@ -210,6 +216,9 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
                     close = Some(id);
                 } else if resp.clicked() && !strip_dragging && !dragging {
                     clicked = Some(id);
+                }
+                if resp.double_clicked() && !strip_dragging && !dragging {
+                    rename = Some(id);
                 }
                 if dragging {
                     // Veladura tenue sobre la pestaña arrastrada; el contenido
@@ -289,6 +298,12 @@ pub fn tabstrip(app: &mut App, ui: &mut egui::Ui, strip: Rect) {
     // Aplicar fuera del bucle (la fila se reconstruye en el próximo cuadro).
     if let Some(id) = clicked {
         app.activate_tab_id(id);
+    }
+    if let Some(id) = rename {
+        if let Some(i) = app.tab_index(id) {
+            let text = app.tab_title(&app.tabs[i]);
+            app.overlay = crate::app::Overlay::RenameTab { index: i, text };
+        }
     }
     if let Some(id) = ungroup {
         app.remove_from_workspace(id);
