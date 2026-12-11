@@ -679,9 +679,8 @@ fn paint_card(
         let icon_rect = Rect::from_center_size(pos2(l + 7.0, y1), vec2(icons::ICON_SIZE, icons::ICON_SIZE));
         icons::layers(&p, icon_rect, icon_c);
     } else {
-        let session_bg = theme::mix(th.background, Color32::BLACK, 0.35);
-        let session_fg = if active { th.foreground } else { soft };
-        icons::session_badge(&p, pos2(l + 7.0, y1), session_bg, session_fg);
+        // Mismo ❯ celeste (acento) que el prompt de la línea de comandos.
+        p.text(pos2(l + 7.0, y1), Align2::CENTER_CENTER, "❯", f.title.clone(), th.accent);
     }
     let text_x = l + TITLE_INDENT;
 
