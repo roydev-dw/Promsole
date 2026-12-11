@@ -37,9 +37,8 @@ fn fuzzy(hay: &str, needle: &str) -> Option<i32> {
     Some(score)
 }
 
-/// Columna de texto y centro del icono, medidos desde el borde de la caja.
+/// Columna de texto de una fila, medida desde el borde de la lista.
 const TEXT_X: f32 = widgets::FLOAT_TEXT_X;
-const ICON_CX: f32 = widgets::FLOAT_ICON_CX;
 
 /// Fila de lista: resaltado como una tarjeta de la barra lateral (radio 6, a
 /// todo el ancho de la lista) y sin caret de selección.
