@@ -88,6 +88,10 @@ fn main() -> eframe::Result<()> {
     let demo_workspace_single = args.iter().any(|a| a == "--demo-workspace-single");
     // Modo de depuración: abre el menú del + de la barra lateral.
     let hover_tooltip = args.iter().any(|a| a == "--hover-tooltip");
+    // Modo de depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
+    let hover_first_card = args.iter().any(|a| a == "--hover-first-card");
+    // Modo de depuración: fuerza la barra lateral a la derecha (para capturas).
+    let sidebar_right = args.iter().any(|a| a == "--sidebar-right");
     let open_new_menu = args.iter().any(|a| a == "--open-new-menu" || a == "--open-plus-menu" || a == "--open-closed-submenu");
     let open_closed_submenu = args.iter().any(|a| a == "--open-closed-submenu");
 
@@ -243,6 +247,10 @@ fn main() -> eframe::Result<()> {
             app.debug_closed_submenu = open_closed_submenu;
             app.debug_bell = open_bell;
             app.debug_hover_tooltip = hover_tooltip;
+            app.debug_hover_first_card = hover_first_card;
+            if sidebar_right {
+                app.settings.sidebar_side = model::SidebarSide::Right;
+            }
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);

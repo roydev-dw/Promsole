@@ -832,6 +832,24 @@ pub fn should_close_on_shell_exit(
 
 // ---------------------------------------------------------------- settings
 
+/// Lado de la ventana donde se ubica la barra lateral de pestañas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl SidebarSide {
+    /// El lado contrario.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -843,6 +861,9 @@ pub struct Settings {
     pub compact_mode: bool,
     pub show_block_timestamps: bool,
     pub sidebar_visible: bool,
+    /// Lado de la ventana donde va la barra lateral.
+    #[serde(default)]
+    pub sidebar_side: SidebarSide,
     /// Reanudar automáticamente `claude --continue` al volver a abrir
     /// si había una sesión de Claude Code corriendo al cerrar.
     pub resume_claude: bool,
@@ -976,6 +997,7 @@ impl Default for Settings {
             compact_mode: false,
             show_block_timestamps: true,
             sidebar_visible: true,
+            sidebar_side: SidebarSide::Left,
             resume_claude: true,
             line_height: LINE_HEIGHT_DEFAULT,
             adapt_colors: true,
@@ -1148,6 +1170,21 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_sin_sidebar_side_usa_izquierda() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"Dark"}"#).unwrap();
+        assert_eq!(s.sidebar_side, SidebarSide::Left);
+    }
+
+    #[test]
+    fn sidebar_side_ida_y_vuelta() {
+        let s = Settings { sidebar_side: SidebarSide::Right, ..Settings::default() };
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sidebar_side, SidebarSide::Right);
+        assert_eq!(SidebarSide::Right.other(), SidebarSide::Left);
+    }
 
     #[test]
     fn imported_count_separa_propios_de_importados() {

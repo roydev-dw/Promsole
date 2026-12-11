@@ -56,6 +56,8 @@ pub enum Action {
     FocusPaneDown,
     ToggleRestore,
     ToggleSidebar,
+    MoveSidebarRight,
+    MoveSidebarLeft,
     ClearHistory,
     RestartSession,
     Keybindings,
@@ -155,6 +157,8 @@ pub const ACTIONS: &[ActionInfo] = &[
         "Mostrar/ocultar barra lateral de pestañas",
         "⌘⇧B",
     ),
+    a(Action::MoveSidebarRight, "Mover barra lateral a la derecha", ""),
+    a(Action::MoveSidebarLeft, "Mover barra lateral a la izquierda", ""),
     a(Action::ClearHistory, "Limpiar historial de comandos", ""),
     a(Action::RestartSession, "Reiniciar sesión", ""),
     a(Action::Keybindings, "Abrir atajos de teclado", "⌘/"),
@@ -329,6 +333,8 @@ pub struct App {
     pub finish_marks: HashMap<u64, crate::notify::FinishMark>,
     /// Depuración: mantiene el puntero sobre el chip de carpeta (tooltip fijo).
     pub debug_hover_tooltip: bool,
+    /// Depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
+    pub debug_hover_first_card: bool,
     /// Depuración: filtro de temas inicial en Configuración.
     pub debug_theme_filter: Option<crate::settings_page::ThemeFilter>,
     pub frames: u32,
@@ -439,6 +445,7 @@ impl App {
             debug_bell: false,
             finish_marks: HashMap::new(),
             debug_hover_tooltip: false,
+            debug_hover_first_card: false,
             debug_theme_filter: None,
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),
@@ -544,6 +551,14 @@ impl App {
         self.sidebar_visible = !self.sidebar_visible;
         self.settings.sidebar_visible = self.sidebar_visible;
         self.save_settings();
+    }
+
+    /// Cambia el lado de la barra lateral y lo guarda con el resto de ajustes.
+    pub fn set_sidebar_side(&mut self, side: crate::model::SidebarSide) {
+        if self.settings.sidebar_side != side {
+            self.settings.sidebar_side = side;
+            self.save_settings();
+        }
     }
 
     /// Archivos soltados sobre la ventana: sus rutas, escapadas para el
@@ -1846,6 +1861,8 @@ impl App {
                 self.save_settings();
             }
             Action::ToggleSidebar => self.toggle_sidebar(),
+            Action::MoveSidebarRight => self.set_sidebar_side(crate::model::SidebarSide::Right),
+            Action::MoveSidebarLeft => self.set_sidebar_side(crate::model::SidebarSide::Left),
             Action::ClearHistory => {
                 self.history.entries.clear();
                 self.history_dirty = true;

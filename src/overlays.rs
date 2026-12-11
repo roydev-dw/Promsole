@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, vec2};
 
 use crate::app::{ACTIONS, Action, App, Overlay, short_path};
+use crate::model::SidebarSide;
 use crate::context::{picker_boxes, picker_prompt, picker_prompt_text};
 use crate::theme::{self, Theme};
 use crate::widgets;
@@ -154,9 +155,19 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     }
     let row_h = widgets::float_row_h(ctx, app);
     let overhead = widgets::float_overhead(ctx, app);
+    let side = app.settings.sidebar_side;
     let Overlay::Palette { query, selected } = &mut app.overlay else { return };
-    let mut items: Vec<(i32, usize)> =
-        ACTIONS.iter().enumerate().filter_map(|(i, a)| fuzzy(a.name, query).map(|s| (s, i))).collect();
+    // Sólo se ofrece mover la barra hacia el lado donde no está.
+    let mut items: Vec<(i32, usize)> = ACTIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| match a.action {
+            Action::MoveSidebarRight => side == SidebarSide::Left,
+            Action::MoveSidebarLeft => side == SidebarSide::Right,
+            _ => true,
+        })
+        .filter_map(|(i, a)| fuzzy(a.name, query).map(|s| (s, i)))
+        .collect();
     items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let n = items.len();
     let (up, down, enter, esc) = ctx.input_mut(|i| {

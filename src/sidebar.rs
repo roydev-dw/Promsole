@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, v
 
 use crate::app::{Action, App, Overlay, short_path};
 use crate::icons;
-use crate::model::{TAB_COLORS, Tab};
+use crate::model::{SidebarSide, TAB_COLORS, Tab};
 use crate::theme::{self, Theme};
 use crate::widgets;
 use crate::workspaces::{self, Item};
@@ -683,10 +683,14 @@ fn paint_card(
         Indicator::Failed(c) => Some((format!("salida {c}"), th.error())),
         _ => None,
     };
+    // Los puntos de estado van en la columna de la ×, que los tapa al pasar el puntero.
+    let close = widgets::close_rect_at(rect, y1);
+    let dot_x = close.center().x;
     let ind_slot = match (&ind, &ind_label) {
         (_, Some((t, c))) => p.layout_no_wrap(t.clone(), f.path.clone(), *c).size().x,
-        (Indicator::ActiveDot, _) => STATE_DOT_R * 2.0,
-        (Indicator::RunningDot | Indicator::FinishDot(_), _) => 7.0,
+        (Indicator::ActiveDot, _) => r - dot_x + STATE_DOT_R,
+        (Indicator::RunningDot, _) => r - dot_x + 3.0,
+        (Indicator::FinishDot(_), _) => r - dot_x + 3.5,
         _ => 0.0,
     };
     let cy = y1;
@@ -697,13 +701,13 @@ fn paint_card(
             }
         }
         Indicator::ActiveDot => {
-            p.circle_filled(pos2(r - STATE_DOT_R, cy), STATE_DOT_R, th.success());
+            p.circle_filled(pos2(dot_x, cy), STATE_DOT_R, th.success());
         }
         Indicator::RunningDot => {
-            p.circle_filled(pos2(r - 3.5, cy), 3.0, th.accent);
+            p.circle_filled(pos2(dot_x, cy), 3.0, th.accent);
         }
         Indicator::FinishDot(m) => {
-            p.circle_filled(pos2(r - 3.5, cy), 3.5, finish_mark_color(th, *m));
+            p.circle_filled(pos2(dot_x, cy), 3.5, finish_mark_color(th, *m));
         }
         Indicator::None => {}
     }
@@ -716,7 +720,9 @@ fn paint_card(
         right_edge -= bw + 8.0;
     }
     let title_c = if active { th.foreground } else { soft };
-    let title = truncate_right(&p, &row.title, f.title.clone(), title_c, (right_edge - text_x).max(20.0));
+    // El título nunca llega a la zona de la ×, aunque no haya indicador.
+    let title_edge = right_edge.min(close.left() - 4.0);
+    let title = truncate_right(&p, &row.title, f.title.clone(), title_c, (title_edge - text_x).max(20.0));
     p.text(pos2(text_x, cy), Align2::LEFT_CENTER, title, f.title.clone(), title_c);
 
     // ------------------------------------------------------------- fila 2
@@ -782,10 +788,10 @@ fn paint_card(
         }
     }
 
-    (fill, widgets::close_rect_at(rect, y1), y1)
+    (fill, close, y1)
 }
 
-/// Panel izquierdo. Llamar desde `App::ui` cuando `sidebar_visible` es true.
+/// Panel lateral (izquierdo o derecho según `Settings::sidebar_side`). Llamar desde `App::ui` cuando `sidebar_visible` es true.
 pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let th = app.theme.clone();
@@ -798,7 +804,11 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     let active_id = app.tabs.get(app.active).map(|t| t.id);
     let pointer = ui.input(|i| i.pointer.hover_pos());
 
-    egui::Panel::left("sidebar")
+    let panel = match app.settings.sidebar_side {
+        SidebarSide::Left => egui::Panel::left("sidebar"),
+        SidebarSide::Right => egui::Panel::right("sidebar"),
+    };
+    panel
         .default_size(260.0)
         .min_size(180.0)
         .max_size(420.0)
@@ -971,7 +981,8 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     // El hover se mide con el puntero, no con resp: cuando el
                     // cursor está sobre la ×, egui le da el hover al botón
                     // interno y resp.hovered() parpadea entre cuadros.
-                    let hovered = ui.rect_contains_pointer(rect);
+                    let hovered = ui.rect_contains_pointer(rect)
+                        || (app.debug_hover_first_card && row_rects.is_empty());
 
                     let fonts = CardFonts {
                         title: title_font,

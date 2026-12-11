@@ -108,11 +108,15 @@ pub fn close_rect(card: Rect) -> Rect {
     )
 }
 
-/// × de tarjeta de la barra lateral: misma columna derecha que el botón + de
-/// arriba (centro a BTN/2 del borde) y centrada en la línea `cy` del título.
+/// Margen entre el borde derecho de la × de una tarjeta de la barra lateral y
+/// el borde derecho de la tarjeta.
+pub const CLOSE_INSET: f32 = 8.0;
+
+/// × de tarjeta de la barra lateral: su borde derecho queda a `CLOSE_INSET`
+/// del borde de la tarjeta y se centra en la línea `cy` del título.
 pub fn close_rect_at(card: Rect, cy: f32) -> Rect {
     Rect::from_center_size(
-        egui::pos2(card.right() - crate::icons::BTN / 2.0, cy),
+        egui::pos2(card.right() - CLOSE_INSET - CLOSE_SIZE / 2.0, cy),
         vec2(CLOSE_SIZE, CLOSE_SIZE),
     )
 }
@@ -700,6 +704,14 @@ pub fn readable_on(bg: Color32, fg: Color32) -> Color32 {
 mod tests {
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn close_rect_at_deja_el_margen_a_la_derecha() {
+        let card = Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(240.0, 66.0));
+        let r = close_rect_at(card, 40.0);
+        assert_eq!(card.right() - r.right(), CLOSE_INSET);
+        assert_eq!(r.center().y, 40.0);
+    }
 
     #[test]
     fn etiquetas_del_borde_nunca_se_superponen() {

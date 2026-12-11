@@ -6,6 +6,7 @@ use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::app::{App, Overlay, SettingsPage};
 use crate::icons;
+use crate::model::SidebarSide;
 use crate::widgets;
 
 /// Altura de la barra. En macOS los semáforos nativos se reposicionan para
@@ -72,7 +73,10 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         Id::new("title_toggle_sidebar"),
         sidebar_btn,
         &widgets::shortcut_label("Mostrar/ocultar pestañas (⌘⇧B)"),
-        icons::tabs,
+        match app.settings.sidebar_side {
+            SidebarSide::Left => icons::tabs,
+            SidebarSide::Right => icons::tabs_right,
+        },
     );
     let settings = icons::button(
         ui,

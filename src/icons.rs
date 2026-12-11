@@ -56,6 +56,15 @@ pub fn tabs(p: &egui::Painter, r: Rect, color: Color32) {
     line(p, pos2(c.x - 1.5, c.y - R), pos2(c.x - 1.5, c.y + R), s);
 }
 
+/// Como `tabs`, con la barra lateral a la derecha.
+pub fn tabs_right(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let s = Stroke::new(STROKE, color);
+    let rect = Rect::from_center_size(c, vec2(2.0 * R, 2.0 * R));
+    p.rect_stroke(rect, 2.0, s, egui::StrokeKind::Middle);
+    line(p, pos2(c.x + 1.5, c.y - R), pos2(c.x + 1.5, c.y + R), s);
+}
+
 /// Panel dividido: un solo contorno (como `tabs`), una columna a la izquierda
 /// y dos celdas a la derecha, con divisores en vez de tres cajas.
 pub fn split(p: &egui::Painter, r: Rect, color: Color32) {

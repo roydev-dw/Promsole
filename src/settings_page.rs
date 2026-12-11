@@ -16,7 +16,7 @@ use crate::fonts::{medium, semibold};
 use crate::icons;
 use crate::model::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_STEP, NOTIFY_MIN_SECS_MAX, NOTIFY_MIN_SECS_STEP,
-    MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, Settings,
+    MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, Settings, SidebarSide,
 };
 use crate::shell;
 use crate::theme::{self, Theme};
@@ -297,6 +297,35 @@ fn stepper(
         value_font,
         th.foreground,
     );
+}
+
+/// Selector de pocas opciones en cápsula (el activo con el acento del tema).
+fn segmented<T: PartialEq + Copy>(ui: &mut Ui, app: &App, th: &Theme, value: &mut T, options: &[(&str, T)], id: Id) {
+    let seg_w = 84.0;
+    let (r, _) = ui.allocate_exact_size(vec2(seg_w * options.len() as f32, 28.0), Sense::hover());
+    ui.painter().rect_filled(r, 14.0, th.surface2());
+    ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, th.border()), egui::StrokeKind::Inside);
+    for (i, (label, v)) in options.iter().enumerate() {
+        let sr = Rect::from_min_size(r.min + vec2(seg_w * i as f32, 0.0), vec2(seg_w, r.height()));
+        let active = *value == *v;
+        let resp = ui.interact(sr, id.with(i), Sense::click());
+        if active {
+            let inner = sr.shrink(2.0);
+            ui.painter().rect_filled(inner, 12.0, theme::mix(th.surface2(), th.accent, 0.30));
+        } else if resp.hovered() {
+            ui.painter().rect_filled(sr.shrink(2.0), 12.0, theme::mix(th.surface2(), th.foreground, 0.08));
+        }
+        ui.painter().text(
+            sr.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            inter(app, 0.0),
+            if active { th.foreground } else { th.muted() },
+        );
+        if resp.clicked() {
+            *value = *v;
+        }
+    }
 }
 
 /// Buscador de la página de ajustes: el mismo prompt que el resto de la UI,
@@ -802,6 +831,27 @@ fn appearance(
         ui.add_space(gap);
     }
     ui.add_space(20.0);
+
+    // --- Barra lateral ---
+    section_heading(ui, th, "Barra lateral");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Posición de la barra lateral",
+        "Elige en qué lado de la ventana van las pestañas.",
+        |ui| {
+            segmented(
+                ui,
+                app,
+                th,
+                &mut s.sidebar_side,
+                &[("Izquierda", SidebarSide::Left), ("Derecha", SidebarSide::Right)],
+                Id::new("set_sidebar_side"),
+            );
+        },
+    );
 
     // --- Texto ---
     section_heading(ui, th, "Texto");
@@ -1493,6 +1543,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.dim_inactive_panes != app.settings.dim_inactive_panes
         || s.compact_mode != app.settings.compact_mode
         || s.show_block_timestamps != app.settings.show_block_timestamps
+        || s.sidebar_side != app.settings.sidebar_side
         || s.separate_prompts != app.settings.separate_prompts
         || s.close_on_exit != app.settings.close_on_exit
         || s.import_shell_history != app.settings.import_shell_history
