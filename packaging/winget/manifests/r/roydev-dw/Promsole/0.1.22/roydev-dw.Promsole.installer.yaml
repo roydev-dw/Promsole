@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: roydev-dw.Promsole
+PackageVersion: 0.1.22
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: promsole.exe
+    PortableCommandAlias: promsole
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/roydev-dw/promsole-releases/releases/download/v0.1.22/Promsole-0.1.22-windows-x64.zip
+    InstallerSha256: A81F903E444815FA61544D654B7D830C4C00D0831E91ECADCBB00A9AAAFECD48
+    ReleaseDate: 2026-12-11
+ManifestType: installer
+ManifestVersion: 1.28.0
