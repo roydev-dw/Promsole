@@ -55,6 +55,8 @@ pub struct Block {
     pub raw_view: bool,
     /// Progreso del comando en curso (OSC 9;4). No se persiste.
     pub progress: Option<crate::term::Progress>,
+    /// `true` = bloque de `clear`/`cls`/`reset`: no se guarda al terminar.
+    pub discard: bool,
 }
 
 impl Block {
@@ -72,6 +74,7 @@ impl Block {
             used_alt: false,
             raw_view: false,
             progress: None,
+            discard: false,
         }
     }
 
@@ -106,8 +109,15 @@ impl Block {
             used_alt: s.used_alt,
             raw_view: false,
             progress: None,
+            discard: false,
         }
     }
+}
+
+/// `clear`, `cls` y `reset` vacían la conversación de bloques: el comando se
+/// ejecuta igual en el shell, pero su bloque no se guarda. `clear -x` NO entra.
+pub fn is_clear_command(command: &str) -> bool {
+    matches!(command.trim(), "clear" | "cls" | "reset")
 }
 
 fn ms_to_local(ms: i64) -> DateTime<Local> {
@@ -287,11 +297,17 @@ impl Pane {
             self.queued.push_back(command.to_string());
             return;
         }
-        let block = Block::new(
+        let discard = is_clear_command(command);
+        if discard {
+            // `clear` borra también los bloques anteriores, como en una terminal normal.
+            self.clear_blocks();
+        }
+        let mut block = Block::new(
             command.to_string(),
             self.cwd_string(),
             self.git_branch.clone(),
         );
+        block.discard = discard;
         let Some(shell) = self.shell.as_mut() else {
             return;
         };
@@ -358,7 +374,7 @@ impl Pane {
                         // y no dejó salida en pantalla normal, no guardamos el bloque
                         // (comportamiento estilo iTerm: no queda rastro).
                         let normal_empty = b.output.plain_text().trim().is_empty();
-                        if !(b.used_alt && normal_empty) {
+                        if !b.discard && !(b.used_alt && normal_empty) {
                             self.blocks.push(b);
                             changed = true;
                         }
@@ -1169,6 +1185,13 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn detecta_comandos_clear() {
+        use super::is_clear_command as c;
+        assert!(c("clear") && c("  cls ") && c("reset"));
+        assert!(!c("clear -x") && !c("clearx") && !c("echo clear") && !c("git clear") && !c(""));
+    }
+
     use super::*;
 
     #[test]
