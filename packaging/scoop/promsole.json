@@ -1,12 +1,12 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Terminal de bloques simple para el día a día, inspirada en Warp",
   "homepage": "https://github.com/roydev-dw/void-rift-releases",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/roydev-dw/void-rift-releases/releases/download/v0.2.0/Void-0.2.0-windows-x64.zip",
-      "hash": "6c746fbf8960a6e9aa5fbbecff2938d576056bcb157fdf77e79e31b2f8e3cef3"
+      "url": "https://github.com/roydev-dw/void-rift-releases/releases/download/v0.2.1/Void-0.2.1-windows-x64.zip",
+      "hash": "7707d01d523db75edfc80dbf28cadb03f6ae1417190d9ba10b5e9f3be9b9ee3e"
     }
   },
   "bin": [
