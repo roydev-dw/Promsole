@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.1
+
+- Ícono renovado: la singularidad es más grande, el fondo violeta se distingue del Dock, la esfera tiene volumen y el anillo de luz es más grueso y brillante, con un campo de estrellas tenue.
+
 ## 0.2.0
 
 - Promsole ahora se llama **Void**. El nombre y la nueva identidad se inspiran en la subclase de Vacío del Caminante del Vacío de Destiny 2.
