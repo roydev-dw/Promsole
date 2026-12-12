@@ -6,7 +6,7 @@ Antes se llamaba **Promsole**. El nombre y la identidad visual se inspiran en la
 
 ## Si tenías Promsole
 
-- **Homebrew:** se migra solo con `brew update && brew upgrade`.
+- **Homebrew:** se migra solo con `brew update && brew upgrade`. Si Homebrew avisa que el tap no es de confianza, ejecuta antes `brew trust roydev-dw/tap`.
 - **Scoop:** `scoop update promsole` sigue funcionando y te mueve a Void; cuando quieras, cambia con `scoop uninstall promsole; scoop install void-rift`.
 - **npm:** instala `npm i -g void-rift` (el paquete `promsole` quedó obsoleto).
 - Tu configuración, historial y pestañas se migran solos la primera vez que abres Void.
