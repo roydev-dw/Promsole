@@ -142,6 +142,11 @@ pub fn themes() -> Vec<Theme> {
     all
 }
 
+/// Cuántos temas son propios de Void (los primeros de `themes()`); el resto viene de `themes_extra`.
+pub fn own_count() -> usize {
+    themes().len() - themes_extra::extra_themes().len()
+}
+
 pub fn by_name(name: &str) -> Theme {
     let all = themes();
     all.iter().find(|t| t.name == name).cloned().unwrap_or_else(|| all[0].clone())

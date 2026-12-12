@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.2
+
+- Selector de temas renovado en Configuración → Apariencia: una lista compacta agrupada en «Propios de Void» (con Voidwalker primero) e «Importados», con la cantidad de temas en cada filtro. Al pasar el mouse por un tema, la vista previa de la derecha muestra cómo se ve una terminal con él; se aplica al hacer clic.
+
 ## 0.2.1
 
 - Ícono renovado: la singularidad es más grande, el fondo violeta se distingue del Dock, la esfera tiene volumen y el anillo de luz es más grueso y brillante, con un campo de estrellas tenue.

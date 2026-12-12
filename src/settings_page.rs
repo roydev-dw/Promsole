@@ -717,10 +717,12 @@ fn appearance(
     let gap = 8.0;
     let seg_w = (avail - gap * 2.0) / 3.0;
     let seg_row = ui.allocate_exact_size(vec2(avail, 28.0), Sense::hover()).0;
+    let all_themes = theme::themes();
+    let n_dark = all_themes.iter().filter(|t| t.dark).count();
     for (i, (label, kind)) in [
-        ("Todos", ThemeFilter::Todos),
-        ("Oscuros", ThemeFilter::Oscuros),
-        ("Claros", ThemeFilter::Claros),
+        (format!("Todos {}", all_themes.len()), ThemeFilter::Todos),
+        (format!("Oscuros {}", n_dark), ThemeFilter::Oscuros),
+        (format!("Claros {}", all_themes.len() - n_dark), ThemeFilter::Claros),
     ]
     .into_iter()
     .enumerate()
@@ -751,7 +753,7 @@ fn appearance(
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,
-            label,
+            &label,
             inter(app, 0.0),
             if active { th.foreground } else { th.muted() },
         );
@@ -780,55 +782,170 @@ fn appearance(
     if filtered.is_empty() {
         ui.label(RichText::new("No hay temas que coincidan.").color(th.muted()));
     }
-    let cols = (avail / 192.0).floor().max(1.0) as usize;
-    let gap = 12.0;
-    let card_w = (avail - gap * (cols - 1) as f32) / cols as f32;
-    for chunk in filtered.chunks(cols) {
-        let (row, _) = ui.allocate_exact_size(vec2(avail, 74.0), Sense::hover());
-        for (k, t) in chunk.iter().enumerate() {
-            let r = Rect::from_min_size(
-                row.min + vec2((card_w + gap) * k as f32, 0.0),
-                vec2(card_w, 74.0),
-            );
-            let resp = ui.interact(r, Id::new(("theme_card", t.name)), Sense::click());
-            ui.painter().rect_filled(r, 6.0, t.background);
-            let selected = t.name == s.theme;
-            let stroke = if selected {
-                Stroke::new(2.0, th.accent)
-            } else {
-                Stroke::new(1.0, th.border())
-            };
-            ui.painter()
-                .rect_stroke(r, 6.0, stroke, egui::StrokeKind::Inside);
-            for (n, ci) in [1usize, 2, 3, 4, 5, 6].iter().enumerate() {
-                ui.painter().circle_filled(
-                    r.left_top() + vec2(14.0 + n as f32 * 15.0, 18.0),
-                    5.0,
-                    t.ansi[*ci],
-                );
+    let own = theme::own_count();
+    let by_name_idx: Vec<(usize, &Theme)> = filtered.iter().map(|t| (all.iter().position(|x| x.name == t.name).unwrap_or(0), *t)).collect();
+    let mut groups: [Vec<&Theme>; 2] = [Vec::new(), Vec::new()];
+    for (i, t) in by_name_idx {
+        groups[(i >= own) as usize].push(t);
+    }
+    // Voidwalker va primero entre los propios.
+    if let Some(p) = groups[0].iter().position(|t| t.name == "Voidwalker") {
+        let v = groups[0].remove(p);
+        groups[0].insert(0, v);
+    }
+
+    // Panel de vista previa: se reserva primero y se pinta al final, cuando ya se sabe qué fila tiene el puntero.
+    let gap = 16.0;
+    let prev_h = 150.0 + 5.0 + 34.0;
+    let wide = avail >= 560.0;
+    let (prev_w, list_w) = if wide { (280.0, avail - 280.0 - gap) } else { (avail, avail) };
+    let prev_rect_narrow = if wide { None } else { Some(ui.allocate_exact_size(vec2(avail, prev_h), Sense::hover()).0) };
+    if !wide {
+        ui.add_space(12.0);
+    }
+    let top = ui.cursor().min;
+    let mut hovered: Option<&Theme> = None;
+    let list = ui.scope_builder(
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(list_w, 10000.0))),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical()
+                .id_salt("themes_list")
+                .max_height(336.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let w = ui.available_width();
+                    for (gi, group) in groups.iter().enumerate() {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        let (hr, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+                        ui.painter().text(
+                            hr.left_center() + vec2(8.0, 2.0),
+                            Align2::LEFT_CENTER,
+                            format!("{} · {}", if gi == 0 { "Propios de Void" } else { "Importados" }, group.len()),
+                            inter(app, -2.0),
+                            th.muted(),
+                        );
+                        for t in group {
+                            let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+                            let selected = t.name == s.theme;
+                            if resp.hovered() {
+                                hovered = Some(*t);
+                                ui.painter().rect_filled(r, 6.0, th.hoverline());
+                            } else if selected {
+                                ui.painter().rect_filled(r, 6.0, th.surface2());
+                            }
+                            let cy = r.center().y;
+                            let mut x = r.min.x + 8.0;
+                            let sw = Rect::from_min_size(pos2(x, cy - 7.0), vec2(22.0, 14.0));
+                            ui.painter().rect_filled(sw, 3.0, t.background);
+                            ui.painter().rect_stroke(
+                                sw,
+                                3.0,
+                                Stroke::new(1.0, theme::mix(th.background, th.foreground, 0.13)),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(sw.min + vec2(4.0, 4.0), vec2(4.0, 6.0)),
+                                1.0,
+                                t.accent,
+                            );
+                            x += 22.0 + 8.0;
+                            for ci in 1..=6usize {
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(pos2(x, cy - 6.0), vec2(6.0, 12.0)),
+                                    2.0,
+                                    t.ansi[ci],
+                                );
+                                x += 8.0;
+                            }
+                            x += 6.0;
+                            ui.painter().text(
+                                pos2(x, cy),
+                                Align2::LEFT_CENTER,
+                                theme::display_name(t.name),
+                                inter(app, 0.0),
+                                th.foreground,
+                            );
+                            ui.painter().text(
+                                pos2(r.max.x - 8.0 - 12.0 - 8.0, cy),
+                                Align2::RIGHT_CENTER,
+                                if t.dark { "Oscuro" } else { "Claro" },
+                                inter(app, -2.0),
+                                th.muted(),
+                            );
+                            if selected {
+                                icons::check(
+                                    ui.painter(),
+                                    Rect::from_center_size(pos2(r.max.x - 8.0 - 6.0, cy), vec2(12.0, 12.0)),
+                                    th.accent,
+                                    2.0,
+                                );
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                *theme_pick = Some(t.name.to_string());
+                            }
+                        }
+                    }
+                });
+        },
+    );
+    let list_h = list.response.rect.height();
+    if wide && list_h < prev_h {
+        ui.add_space(prev_h - list_h);
+    }
+
+    // Vista previa: el tema bajo el puntero, o el que está en uso.
+    if let Some(shown) = hovered.or_else(|| all.iter().find(|t| t.name == s.theme)).filter(|_| !filtered.is_empty()) {
+        let pr = prev_rect_narrow
+            .unwrap_or_else(|| Rect::from_min_size(top + vec2(list_w + gap, 0.0), vec2(prev_w, prev_h)));
+        let p = ui.painter();
+        let block = Rect::from_min_size(pr.min, vec2(prev_w, 150.0));
+        p.rect_filled(block, 8.0, shown.background);
+        p.rect_stroke(block, 8.0, Stroke::new(1.0, theme::mix(shown.background, shown.foreground, 0.2)), egui::StrokeKind::Inside);
+        let f = FontId::monospace(12.0);
+        let dim = theme::mix(shown.foreground, shown.background, 0.4);
+        let lines: [Vec<(&str, Color32)>; 6] = [
+            vec![("❯ ", shown.accent), ("pnpm --filter api test", shown.foreground)],
+            vec![("✓ 48 tests pasaron", shown.ansi[2])],
+            vec![("✗ auth.guard.spec.ts · 1 falló", shown.ansi[1])],
+            vec![("  esperaba 401, recibió 200", dim)],
+            vec![("❯ ", shown.accent), ("git status ", shown.foreground), ("main ", shown.ansi[6]), ("+2 ~1", shown.ansi[3])],
+            vec![("❯ ", shown.accent)],
+        ];
+        let mut y = block.min.y + 12.0;
+        for line in &lines {
+            let mut x = block.min.x + 14.0;
+            for (txt, col) in line {
+                let g = p.layout_no_wrap(txt.to_string(), f.clone(), *col);
+                let w = g.size().x;
+                p.galley(pos2(x, y), g, *col);
+                x += w;
             }
-            ui.painter().text(
-                r.left_bottom() + vec2(10.0, -12.0),
-                Align2::LEFT_CENTER,
-                theme::display_name(t.name),
-                FontId::proportional(12.0),
-                widgets::readable_on(t.background, t.foreground),
-            );
-            if selected {
-                let mark =
-                    Rect::from_center_size(r.right_top() + vec2(-12.0, 12.0), vec2(12.0, 12.0));
-                icons::check(
-                    ui.painter(),
-                    mark,
-                    widgets::readable_on(t.background, th.accent),
-                    2.0,
-                );
-            }
-            if resp.clicked() {
-                *theme_pick = Some(t.name.to_string());
-            }
+            y += 20.0;
         }
-        ui.add_space(gap);
+        // Cursor de bloque tras el último prompt.
+        p.rect_filled(Rect::from_min_size(pos2(block.min.x + 14.0 + 14.5, y - 20.0 + 2.0), vec2(7.0, 15.0)), 1.0, shown.accent);
+        let strip = Rect::from_min_size(pr.min + vec2(0.0, 155.0), vec2(prev_w, 5.0));
+        let seg = strip.width() / 8.0;
+        for (k, ci) in [1usize, 2, 3, 4, 5, 6, 7, 0].iter().enumerate() {
+            p.rect_filled(
+                Rect::from_min_size(strip.min + vec2(seg * k as f32, 0.0), vec2(seg + 0.5, 5.0)),
+                0.0,
+                shown.ansi[*ci],
+            );
+        }
+        let foot = Rect::from_min_size(pr.min + vec2(0.0, 160.0), vec2(prev_w, 34.0));
+        p.rect_filled(foot, 6.0, th.surface());
+        p.text(foot.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, theme::display_name(shown.name), inter(app, 0.0), th.foreground);
+        p.text(
+            foot.right_center() - vec2(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            if shown.name == s.theme { "En uso" } else { "Clic para usar" },
+            inter(app, -2.0),
+            th.muted(),
+        );
     }
     ui.add_space(20.0);
 
