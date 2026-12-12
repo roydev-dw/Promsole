@@ -876,6 +876,8 @@ pub struct Settings {
     pub dim_inactive_panes: bool,
     pub compact_mode: bool,
     pub show_block_timestamps: bool,
+    /// Uso del plan de Claude (5 horas y semana) en la statusline.
+    pub claude_limits: bool,
     pub sidebar_visible: bool,
     /// Lado de la ventana donde va la barra lateral.
     #[serde(default)]
@@ -1012,6 +1014,7 @@ impl Default for Settings {
             dim_inactive_panes: true,
             compact_mode: false,
             show_block_timestamps: true,
+            claude_limits: true,
             sidebar_visible: true,
             sidebar_side: SidebarSide::Left,
             resume_claude: true,
@@ -1324,6 +1327,15 @@ mod tests {
                 "Set-Location", "sl", "Get-ChildItem", "gci", "Get-Location", "gl", "Clear-Host",
             ]
         );
+    }
+
+    #[test]
+    fn limites_de_claude_activos_por_defecto_y_en_ajustes_viejos() {
+        assert!(Settings::default().claude_limits);
+        let s: Settings = serde_json::from_str(r#"{"theme":"Void"}"#).unwrap();
+        assert!(s.claude_limits);
+        let s: Settings = serde_json::from_str(r#"{"claude_limits":false}"#).unwrap();
+        assert!(!s.claude_limits);
     }
 
     #[test]

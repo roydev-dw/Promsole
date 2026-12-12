@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.3
+
+- Límites de tu plan de Claude en la barra de estado: el uso de la ventana de 5 horas y de la semana, con su hora de reinicio (lee la sesión de Claude Code, sin modificarla). Se puede desactivar en Configuración con «Mostrar límites de Claude».
+
 ## 0.2.2
 
 - Selector de temas renovado en Configuración → Apariencia: una lista compacta agrupada en «Propios de Void» (con Voidwalker primero) e «Importados», con la cantidad de temas en cada filtro. Al pasar el mouse por un tema, la vista previa de la derecha muestra cómo se ve una terminal con él; se aplica al hacer clic.

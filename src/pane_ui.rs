@@ -3578,6 +3578,94 @@ fn paint_status_segments(
     clickables
 }
 
+/// Una ventana de límites lista para pintar: etiqueta, % (0-100) y textos.
+struct LimitItem {
+    label: &'static str,
+    pct: f32,
+    pct_text: String,
+    reset: String,
+}
+
+const LIMIT_BAR_W: f32 = 56.0;
+const LIMIT_BAR_H: f32 = 6.0;
+/// Aire entre las piezas de una ventana y entre las dos ventanas.
+const LIMIT_PART_GAP: f32 = 6.0;
+const LIMIT_ITEM_GAP: f32 = 14.0;
+
+fn limit_items(u: &crate::limits::Usage, now: chrono::DateTime<chrono::Local>) -> Vec<LimitItem> {
+    [("5 h", u.five_hour, false), ("Sem", u.seven_day, true)]
+        .into_iter()
+        .filter_map(|(label, w, with_day)| {
+            let w = w?;
+            Some(LimitItem {
+                label,
+                pct: w.pct,
+                pct_text: crate::limits::pct_text(&w),
+                reset: crate::limits::reset_text(&w, now, with_day),
+            })
+        })
+        .collect()
+}
+
+/// Piezas de texto de una ventana: etiqueta, % y reinicio (la barra va entre la 1ª y la 2ª).
+fn limit_texts(it: &LimitItem) -> [&str; 3] {
+    [it.label, &it.pct_text, &it.reset]
+}
+
+fn limits_width(p: &egui::Painter, items: &[LimitItem], font: &FontId) -> f32 {
+    let w = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
+    let sum: f32 = items
+        .iter()
+        .map(|it| {
+            let [a, b, c] = limit_texts(it);
+            let parts = if c.is_empty() { 2.0 } else { 3.0 };
+            w(a) + LIMIT_BAR_W + w(b) + (if c.is_empty() { 0.0 } else { w(c) }) + parts * LIMIT_PART_GAP
+        })
+        .sum();
+    sum + LIMIT_ITEM_GAP * items.len().saturating_sub(1) as f32
+}
+
+/// Pinta `5 h ▐barra▌ 16% ↺ 14:39   Sem …` con el estilo del texto de node.
+fn paint_limits(
+    p: &egui::Painter,
+    r: Rect,
+    items: &[LimitItem],
+    font: &FontId,
+    th: &Theme,
+    c: &widgets::StatusColors,
+) {
+    let mid = r.center().y;
+    let mut x = r.left();
+    let text = |x: &mut f32, t: &str, color: Color32| {
+        let g = p.layout_no_wrap(t.to_string(), font.clone(), color);
+        let w = g.size().x;
+        p.galley(pos2(*x, mid - g.size().y * 0.5), g, color);
+        *x += w;
+    };
+    for (i, it) in items.iter().enumerate() {
+        if i > 0 {
+            x += LIMIT_ITEM_GAP;
+        }
+        let [label, pct, reset] = limit_texts(it);
+        text(&mut x, label, c.c_fg);
+        x += LIMIT_PART_GAP;
+        let bar = Rect::from_min_size(pos2(x, mid - LIMIT_BAR_H * 0.5), vec2(LIMIT_BAR_W, LIMIT_BAR_H));
+        p.rect_filled(bar, LIMIT_BAR_H * 0.5, th.border());
+        let fill_w = (LIMIT_BAR_W * it.pct / 100.0).clamp(0.0, LIMIT_BAR_W);
+        if fill_w > 0.0 {
+            // Mínimo de una píldora para que un 1 % se vea.
+            let fill = Rect::from_min_size(bar.min, vec2(fill_w.max(LIMIT_BAR_H), LIMIT_BAR_H));
+            p.rect_filled(fill, LIMIT_BAR_H * 0.5, crate::limits::bar_color(th, it.pct));
+        }
+        x += LIMIT_BAR_W + LIMIT_PART_GAP;
+        text(&mut x, pct, c.b_fg);
+        if !reset.is_empty() {
+            x += LIMIT_PART_GAP;
+            text(&mut x, reset, c.c_fg);
+        }
+    }
+}
+
 /// Aire horizontal del realce de hover a cada lado del icono + texto
 /// (menos de la mitad de `STATUS_SEG_GAP`, para no tocar al vecino).
 const STATUS_HOVER_PAD_X: f32 = 6.0;
@@ -3775,48 +3863,68 @@ fn statusline(
     let time = chrono::Local::now().format("%H:%M").to_string();
     let time_w = 2.0 * pill_pad + measure(&time, &bold);
     let path_min = icon_w + measure("…", &font) + 8.0;
+    // Límites del plan de Claude (sólo en el panel enfocado, antes de node).
+    let now = chrono::Local::now();
+    let limits = if app.settings.claude_limits { app.limits.usage.clone() } else { None }
+        .map(|u| limit_items(&u, now))
+        .filter(|v| !v.is_empty());
+    let limits_w = limits.as_ref().map_or(0.0, |v| limits_width(&p, v, &font));
 
     // Anchos de los grupos de la derecha: node y hora con 16 px entre ellos.
-    let right_total = |show_node: bool, show_time: bool| -> f32 {
-        (if show_node {
+    let right_total = |show_limits: bool, show_node: bool, show_time: bool| -> f32 {
+        (if show_limits {
+            limits_w + if show_node || show_time { gap } else { 0.0 }
+        } else {
+            0.0
+        }) + (if show_node {
             node_w + if show_time { gap } else { 0.0 }
         } else {
             0.0
         }) + if show_time { time_w } else { 0.0 }
     };
-    // Prioridad: modo > rama > ruta > node > hora. Antes de truncar la rama
-    // se esconden hora, node y el diff de git; el modo nunca se toca.
-    let recalc = |has_branch: bool, show_git: bool, show_node: bool, show_time: bool| -> f32 {
+    // Prioridad: modo > rama > ruta > node > hora > límites. Antes de truncar
+    // la rama se esconden límites, hora, node y el diff de git; el modo nunca se toca.
+    let recalc = |has_branch: bool,
+                  show_git: bool,
+                  show_limits: bool,
+                  show_node: bool,
+                  show_time: bool|
+     -> f32 {
         mode_w
             + gap
             + if has_branch { branch_w + gap } else { 0.0 }
             + if show_git { git_w + gap } else { 0.0 }
             + path_min
             + gap
-            + right_total(show_node, show_time)
+            + right_total(show_limits, show_node, show_time)
     };
     let has_branch = !branch.is_empty();
     let mut show_time = true;
     let mut show_node = node_w > 0.0;
     let mut show_git = git_w > 0.0;
-    let mut total = recalc(has_branch, show_git, show_node, show_time);
+    let mut show_limits = limits_w > 0.0;
+    let mut total = recalc(has_branch, show_git, show_limits, show_node, show_time);
+    if total > row.width() {
+        show_limits = false;
+        total = recalc(has_branch, show_git, show_limits, show_node, show_time);
+    }
     if total > row.width() {
         show_time = false;
-        total = recalc(has_branch, show_git, show_node, show_time);
+        total = recalc(has_branch, show_git, show_limits, show_node, show_time);
     }
     if total > row.width() {
         show_node = false;
-        total = recalc(has_branch, show_git, show_node, show_time);
+        total = recalc(has_branch, show_git, show_limits, show_node, show_time);
     }
     if total > row.width() {
         show_git = false;
-        total = recalc(has_branch, show_git, show_node, show_time);
+        total = recalc(has_branch, show_git, show_limits, show_node, show_time);
     }
 
     let mut branch_disp = branch.clone();
     let mut bw = branch_w;
     if total > row.width() {
-        let others = recalc(false, show_git, show_node, show_time);
+        let others = recalc(false, show_git, show_limits, show_node, show_time);
         let budget = ((row.width() - others - gap).max(icon_w + 12.0) - icon_w).max(0.0);
         branch_disp = truncate_right_text(&p, &branch, &font, c.b_fg, budget);
         bw = icon_w + measure(&branch_disp, &font);
@@ -3826,7 +3934,8 @@ fn statusline(
         + if has_branch { bw + gap } else { 0.0 }
         + if show_git { git_w + gap } else { 0.0 };
     let path_budget =
-        (row.width() - left_before_path - gap - right_total(show_node, show_time)).max(path_min);
+        (row.width() - left_before_path - gap - right_total(show_limits, show_node, show_time))
+            .max(path_min);
     let path_disp = widgets::truncate_left(
         &p,
         &path,
@@ -3908,7 +4017,9 @@ fn statusline(
             tip: "",
         });
     }
-    let right_w: f32 = right.iter().map(|s| s.width(&p, cell) + s.gap_after).sum();
+    let limits = limits.filter(|_| show_limits);
+    let lim_w = limits.as_ref().map_or(0.0, |_| limits_w + if right.is_empty() { 0.0 } else { gap });
+    let right_w: f32 = right.iter().map(|s| s.width(&p, cell) + s.gap_after).sum::<f32>() + lim_w;
     let rx = row.right() - right_w;
     // El realce de hover lo pinta paint_status_segments debajo del contenido.
     // statusline_can_click no distingue segmentos: basta con el del directorio.
@@ -3917,7 +4028,18 @@ fn statusline(
         .filter(|_| statusline_can_click(PickerKind::Dir, running, overlay_open, find_open))
         .map(|pos| (pos, status_hover_tint(&th)));
     let mut clickables = paint_status_segments(&p, row, &left, cell, row.left(), c.c_bg, hover);
-    clickables.extend(paint_status_segments(&p, row, &right, cell, rx, c.c_bg, hover));
+    clickables.extend(paint_status_segments(&p, row, &right, cell, rx + lim_w, c.c_bg, hover));
+    if let Some(items) = &limits {
+        let r = Rect::from_min_size(pos2(rx, row.top()), vec2(limits_w, row.height()));
+        paint_limits(&p, r, items, &font, &th, &c);
+        if !picker_tooltips_off(app) {
+            if let Some(u) = &app.limits.usage {
+                let age = app.limits.fetched_at.map(|t| t.elapsed()).unwrap_or_default();
+                let tip = crate::limits::tooltip(u, app.limits.stale, age, now);
+                ui.interact(r, Id::new(("statusline-limits", id)), Sense::hover()).tip(tip);
+            }
+        }
+    }
     // ---------------------------------------------------- clics / anclas
     let mut clicks: Vec<PickerKind> = Vec::new();
     for (kind, r, tip_text) in clickables {

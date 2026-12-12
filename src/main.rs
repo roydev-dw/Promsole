@@ -14,6 +14,7 @@ mod control;
 mod fonts;
 mod git;
 mod icons;
+mod limits;
 mod links;
 mod listnav;
 #[cfg(target_os = "macos")]
@@ -166,6 +167,8 @@ fn main() -> eframe::Result<()> {
         .filter(|v| updates::parse_version(v).is_some())
         .cloned();
 
+    let fake_limits = args.iter().any(|a| a == "--fake-limits");
+
     let fake_restart = args
         .iter()
         .position(|a| a == "--fake-restart")
@@ -278,6 +281,9 @@ fn main() -> eframe::Result<()> {
             app.debug_theme_filter = theme_filter;
             if let Some(v) = fake_update {
                 app.updates.set_fake(v);
+            }
+            if fake_limits {
+                app.limits.set_fake();
             }
             if let Some(v) = fake_restart {
                 app.updates.set_fake_restart(v);

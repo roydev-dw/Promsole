@@ -192,7 +192,7 @@ pub fn changelog_notes(md: &str, version: &str) -> String {
 
 /// Ejecuta `curl` con estos argumentos y devuelve su salida estándar (texto).
 /// Oculta la consola en Windows; el tiempo máximo lo pone quien llama.
-fn curl(args: &[&str]) -> Result<String, String> {
+pub(crate) fn curl(args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("curl");
     cmd.args(args)
         .stdin(Stdio::null())

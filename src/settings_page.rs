@@ -1065,6 +1065,14 @@ fn appearance(
             );
         },
     );
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Mostrar límites de Claude",
+        "En la barra de estado, el uso de tu plan de Claude (ventana de 5 horas y semana) con su hora de reinicio. Lee la sesión de Claude Code; nunca la modifica.",
+        |ui| switch(ui, th, &mut s.claude_limits, Id::new("set_claude_limits")),
+    );
 
     // --- Paneles ---
     section_heading(ui, th, "Paneles");
@@ -1660,6 +1668,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.dim_inactive_panes != app.settings.dim_inactive_panes
         || s.compact_mode != app.settings.compact_mode
         || s.show_block_timestamps != app.settings.show_block_timestamps
+        || s.claude_limits != app.settings.claude_limits
         || s.sidebar_side != app.settings.sidebar_side
         || s.separate_prompts != app.settings.separate_prompts
         || s.close_on_exit != app.settings.close_on_exit

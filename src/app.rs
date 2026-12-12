@@ -345,6 +345,8 @@ pub struct App {
     pub frames: u32,
     /// Estado del aviso de nuevas versiones.
     pub updates: crate::updates::State,
+    /// Uso del plan de Claude para la statusline.
+    pub limits: crate::limits::State,
     /// Rect del área principal en el último cuadro (ancla del aviso).
     pub main_rect: egui::Rect,
     /// Servidor de control remoto (`void-rift ctl …`). `None` en capturas o si
@@ -456,6 +458,7 @@ impl App {
             debug_theme_filter: None,
             frames: 0,
             updates: crate::updates::State::load(screenshot_on, !readonly),
+            limits: crate::limits::State::new(screenshot_on),
             main_rect: egui::Rect::NOTHING,
             control: None,
             approvals: ApprovalQueue::default(),
@@ -2684,6 +2687,8 @@ impl eframe::App for App {
         crate::overlays::show(self, &ctx);
         let enabled = self.settings.check_updates;
         self.updates.tick(&ctx, enabled);
+        let limits_on = self.settings.claude_limits;
+        self.limits.tick(&ctx, limits_on);
         crate::updates::toast(self, &ctx);
         crate::updates::bell_popup(self, &ctx);
         if self.updates.auto_restart && self.updates.restart_pending.is_some() {
