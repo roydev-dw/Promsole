@@ -6,15 +6,12 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/roydev-dw/void-rift-releases/releases/download/v0.2.0/Void-0.2.0-windows-x64.zip",
-      "hash": "__SHA256__"
+      "hash": "6c746fbf8960a6e9aa5fbbecff2938d576056bcb157fdf77e79e31b2f8e3cef3"
     }
   },
   "bin": "void-rift.exe",
   "shortcuts": [
-    [
-      "void-rift.exe",
-      "Void"
-    ]
+    ["void-rift.exe", "Void"]
   ],
   "checkver": {
     "github": "https://github.com/roydev-dw/void-rift-releases"
