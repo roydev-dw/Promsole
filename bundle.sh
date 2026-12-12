@@ -48,5 +48,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# Firma estable con el certificado "Void Code Signing" del llavero: así macOS
+# reconoce cada versión como la misma app (Homebrew no avisa que cambió el
+# firmante y el permiso del llavero se conserva). Sin certificado, ad-hoc.
+SIGN_ID="${VOID_SIGN_ID:-Void Code Signing}"
+if security find-certificate -c "$SIGN_ID" >/dev/null 2>&1; then
+  codesign --force --sign "$SIGN_ID" "$APP" >/dev/null 2>&1 || { echo "Falló la firma con $SIGN_ID" >&2; exit 1; }
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+fi
 echo "Built $APP"

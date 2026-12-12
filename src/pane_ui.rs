@@ -833,8 +833,18 @@ const WARN_PITCH: f32 = 16.0;
 /// Aire entre el separador de sección y su título.
 const SECTION_RULE_GAP: f32 = 20.0;
 /// Padding horizontal y separación del botón «Texto original» en la cabecera.
-const TOGGLE_PAD_X: f32 = 6.0;
+const TOGGLE_PAD_X: f32 = 10.0;
 const TOGGLE_GAP: f32 = 12.0;
+/// Aire entre el icono y el texto del botón, y alto extra sobre el texto.
+const TOGGLE_ICON_GAP: f32 = 6.0;
+const TOGGLE_PAD_Y: f32 = 10.0;
+
+/// Texto de un trozo medido como etiqueta seleccionable (arrastrar para
+/// seleccionar, ⌘C para copiar). Devuelve `true` si se hizo clic.
+fn selectable_galley(ui: &mut egui::Ui, pos: egui::Pos2, g: &Arc<egui::Galley>) -> bool {
+    let label = egui::Label::new(egui::WidgetText::from(g.clone())).selectable(true);
+    ui.put(Rect::from_min_size(pos, g.size()), label).clicked()
+}
 
 /// Columnas de la grilla clave/valor para un ancho interior dado, acotadas a
 /// la cantidad de ítems: así las tarjetas reparten TODO el ancho.
@@ -1367,7 +1377,7 @@ fn paint_structured(
                     );
                     ty += 1.0 + SECTION_RULE_GAP;
                 }
-                p.galley(pos2(x, ty), galley.clone(), th.muted());
+                clicked |= selectable_galley(ui, pos2(x, ty), galley);
             }
             Laid::Grid {
                 cells,
@@ -1387,11 +1397,11 @@ fn paint_structured(
                             Stroke::new(1.0, kv_border(th)),
                             StrokeKind::Inside,
                         );
-                        p.galley(pos2(cx + KV_PAD, ry + KV_PAD), k.clone(), th.muted());
-                        p.galley(
+                        clicked |= selectable_galley(ui, pos2(cx + KV_PAD, ry + KV_PAD), k);
+                        clicked |= selectable_galley(
+                            ui,
                             pos2(cx + KV_PAD, ry + KV_PAD + k.size().y + KV_LABEL_GAP),
-                            v.clone(),
-                            th.foreground,
+                            v,
                         );
                     }
                     ry += row_h[ri] + KV_GAP;
@@ -1419,7 +1429,7 @@ fn paint_structured(
                         icon_font.clone(),
                         color,
                     );
-                    p.galley(pos2(x + ITEM_ICON_W, iy), g.clone(), th.foreground);
+                    clicked |= selectable_galley(ui, pos2(x + ITEM_ICON_W, iy), g);
                     iy += g.size().y;
                 }
             }
@@ -1466,16 +1476,12 @@ fn paint_structured(
                 }
                 let indent = icon.size().x;
                 p.galley(pos2(base_x, y + WARN_PAD), icon.clone(), th.warning());
-                p.galley(
-                    pos2(base_x + indent, y + WARN_PAD),
-                    title.clone(),
-                    warn_title_color(th),
-                );
+                clicked |= selectable_galley(ui, pos2(base_x + indent, y + WARN_PAD), title);
                 if let Some(d) = detail {
-                    p.galley(
+                    clicked |= selectable_galley(
+                        ui,
                         pos2(base_x + indent, y + WARN_PAD + title.size().y + 4.0),
-                        d.clone(),
-                        warn_detail_color(th),
+                        d,
                     );
                 }
             }
@@ -1654,9 +1660,11 @@ fn draw_block(
     };
     let toggle_w = if has_struct {
         ui.painter()
-            .layout_no_wrap(toggle_label.to_string(), small.clone(), th.muted())
+            .layout_no_wrap(toggle_label.to_string(), small.clone(), th.foreground)
             .size()
             .x
+            + icons::GLYPH
+            + TOGGLE_ICON_GAP
             + TOGGLE_PAD_X * 2.0
     } else {
         0.0
@@ -1809,30 +1817,42 @@ fn draw_block(
             }
             if has_struct {
                 // Botón a la izquierda del estado: alterna texto original / estructurado.
-                let g = p.layout_no_wrap(toggle_label.to_string(), small.clone(), th.muted());
-                let size = vec2(toggle_w, g.size().y + 4.0);
-                let r = Rect::from_min_size(pos2(sx - TOGGLE_GAP - size.x, y - 2.0), size);
+                let g = p.layout_no_wrap(toggle_label.to_string(), small.clone(), th.foreground);
+                let size = vec2(toggle_w, g.size().y + TOGGLE_PAD_Y);
+                let r = Rect::from_min_size(
+                    pos2(sx - TOGGLE_GAP - size.x, y + g.size().y / 2.0 - size.y / 2.0),
+                    size,
+                );
                 let tresp = ui.interact(r, id.with("raw_toggle"), Sense::click());
-                // Botón fantasma: fondo y borde siempre; en hover, más claro.
                 let hovered = tresp.hovered();
-                let fill = if hovered {
-                    mix(th.surface2(), th.foreground, 0.10)
-                } else {
-                    th.surface2()
-                };
-                p.rect(r, 6.0, fill, Stroke::new(1.0, th.border()), StrokeKind::Inside);
-                let color = if hovered {
+                let pressed = tresp.is_pointer_button_down_on();
+                if hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    th.foreground
+                }
+                let fill = if pressed {
+                    mix(th.surface2(), th.foreground, 0.04)
+                } else if hovered {
+                    mix(th.surface2(), th.foreground, 0.14)
                 } else {
-                    th.muted()
+                    mix(th.surface2(), th.foreground, 0.06)
                 };
+                let borde = mix(th.border(), th.foreground, if hovered { 0.30 } else { 0.18 });
+                p.rect(r, 6.0, fill, Stroke::new(1.0, borde), StrokeKind::Inside);
+                let icon_r = Rect::from_center_size(
+                    pos2(r.left() + TOGGLE_PAD_X + icons::GLYPH / 2.0, r.center().y),
+                    vec2(icons::GLYPH, icons::GLYPH),
+                );
+                if block.raw_view {
+                    icons::layers(&p, icon_r, th.foreground);
+                } else {
+                    icons::terminal(&p, icon_r, th.foreground);
+                }
                 p.text(
-                    r.center(),
-                    Align2::CENTER_CENTER,
+                    pos2(icon_r.right() + TOGGLE_ICON_GAP, r.center().y),
+                    Align2::LEFT_CENTER,
                     toggle_label,
                     small.clone(),
-                    color,
+                    th.foreground,
                 );
                 if tresp.clicked() {
                     toggled = true;

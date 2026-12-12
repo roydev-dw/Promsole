@@ -1,5 +1,10 @@
 # Novedades de Void
 
+## 0.2.4
+
+- Vista estructurada: ahora se puede seleccionar y copiar el texto (arrastrando y con ⌘C) sin pasar a «Texto original». «Copiar salida» del menú también funciona en esa vista.
+- El botón «Texto original» / «Vista estructurada» ahora se ve como un botón: con icono, más grande y con estados al pasar el puntero y al pulsar.
+
 ## 0.2.3
 
 - Límites de tu plan de Claude en la barra de estado: el uso de la ventana de 5 horas y de la semana, con su hora de reinicio (lee la sesión de Claude Code, sin modificarla). Se puede desactivar en Configuración con «Mostrar límites de Claude».
