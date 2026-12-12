@@ -3138,30 +3138,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "promsole"
-version = "0.1.23"
-dependencies = [
- "block2 0.6.2",
- "chrono",
- "dirs",
- "eframe",
- "egui",
- "global-hotkey",
- "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-user-notifications 0.3.2",
- "portable-pty",
- "serde",
- "serde_json",
- "vt100",
- "vte",
- "winit",
- "winresource",
-]
-
-[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4186,6 +4162,30 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "void-rift"
+version = "0.2.0"
+dependencies = [
+ "block2 0.6.2",
+ "chrono",
+ "dirs",
+ "eframe",
+ "egui",
+ "global-hotkey",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications 0.3.2",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "vt100",
+ "vte",
+ "winit",
+ "winresource",
+]
 
 [[package]]
 name = "vt100"

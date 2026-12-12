@@ -1,4 +1,15 @@
-# Novedades de Promsole
+# Novedades de Void
+
+## 0.2.0
+
+- Promsole ahora se llama **Void**. El nombre y la nueva identidad se inspiran en la subclase de Vacío del Caminante del Vacío de Destiny 2.
+- Nuevo tema **Voidwalker**, predeterminado para instalaciones nuevas: fondo casi negro con matiz violeta, una sola energía violeta (Nova) para el cursor, el prompt, la selección y el modo, y paneles teñidos del mismo matiz. Si ya tenías un tema elegido, se mantiene; Voidwalker está en Configuración → Apariencia.
+- Nuevo ícono: una singularidad con su disco de luz inclinado, con una versión simplificada para los tamaños chicos.
+- La hora de la barra de estado pasa a texto neutro: el color queda sólo para el modo.
+- Los paquetes ahora se llaman `void-rift` (Homebrew, Scoop, npm y winget), la app es `Void.app` y el comando es `void-rift`.
+- Tu configuración, historial y pestañas se pasan solos desde Promsole la primera vez que abres Void.
+- La skill de Claude Code ahora se llama `void-rift`; Configuración te ofrece actualizarla.
+- macOS vuelve a pedirte permiso para las notificaciones, porque cambió el identificador de la app.
 
 ## 0.1.23
 

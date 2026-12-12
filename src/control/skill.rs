@@ -1,23 +1,34 @@
-//! Skill de Promsole para Claude Code: la instala `promsole ctl install-skill`
+//! Skill de Void para Claude Code: la instala `void-rift ctl install-skill`
 //! y el botón de Configuración → Funciones.
 
 use std::path::{Path, PathBuf};
 
-pub const SKILL: &str = include_str!("../../skills/promsole/SKILL.md");
+pub const SKILL: &str = include_str!("../../skills/void-rift/SKILL.md");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillStatus {
     /// No hay ningún archivo instalado.
     Missing,
-    /// Hay uno, pero no coincide con el de esta versión de Promsole.
+    /// Hay uno, pero no coincide con el de esta versión de Void.
     Outdated,
     /// El instalado es igual al de esta versión.
     Installed,
 }
 
-/// `~/.claude/skills/promsole/SKILL.md`.
+/// `~/.claude/skills/void-rift/SKILL.md`.
 pub fn skill_path(home: &Path) -> PathBuf {
+    home.join(".claude").join("skills").join("void-rift").join("SKILL.md")
+}
+
+/// Ruta de la skill con el nombre anterior de la app (`promsole`).
+fn old_skill_path(home: &Path) -> PathBuf {
     home.join(".claude").join("skills").join("promsole").join("SKILL.md")
+}
+
+/// La skill vieja es nuestra si su frontmatter declara `name: promsole`.
+fn old_skill_is_ours(home: &Path) -> bool {
+    std::fs::read_to_string(old_skill_path(home))
+        .is_ok_and(|s| s.lines().take(5).any(|l| l.trim() == "name: promsole"))
 }
 
 pub fn status(home: &Path) -> SkillStatus {
@@ -25,17 +36,25 @@ pub fn status(home: &Path) -> SkillStatus {
         Ok(s) if s == SKILL => SkillStatus::Installed,
         Ok(_) => SkillStatus::Outdated,
         Err(_) if skill_path(home).exists() => SkillStatus::Outdated,
+        // Solo está la skill de la versión anterior: se ofrece actualizar.
+        Err(_) if old_skill_is_ours(home) => SkillStatus::Outdated,
         Err(_) => SkillStatus::Missing,
     }
 }
 
-/// Escribe la skill (creando las carpetas) y devuelve la ruta.
+/// Escribe la skill (creando las carpetas) y devuelve la ruta. Si había una
+/// skill `promsole` nuestra, borra esa carpeta (y solo esa).
 pub fn install(home: &Path) -> std::io::Result<PathBuf> {
     let path = skill_path(home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&path, SKILL)?;
+    if old_skill_is_ours(home) {
+        if let Some(old_dir) = old_skill_path(home).parent() {
+            let _ = std::fs::remove_dir_all(old_dir);
+        }
+    }
     Ok(path)
 }
 
@@ -45,7 +64,7 @@ mod tests {
 
     fn temp_home(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "promsole-skill-{name}-{}",
+            "void-rift-skill-{name}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -65,6 +84,31 @@ mod tests {
         assert_eq!(status(&home), SkillStatus::Outdated);
         install(&home).unwrap();
         assert_eq!(status(&home), SkillStatus::Installed);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn migra_la_skill_promsole_propia() {
+        let home = temp_home("migra");
+        let old = old_skill_path(&home);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "---\nname: promsole\ndescription: x\n---\n").unwrap();
+        assert_eq!(status(&home), SkillStatus::Outdated);
+        install(&home).unwrap();
+        assert_eq!(status(&home), SkillStatus::Installed);
+        assert!(!old.parent().unwrap().exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_toca_una_skill_promsole_ajena() {
+        let home = temp_home("ajena");
+        let old = old_skill_path(&home);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "---\nname: otra-cosa\n---\n").unwrap();
+        assert_eq!(status(&home), SkillStatus::Missing);
+        install(&home).unwrap();
+        assert!(old.exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   # Solo Windows: Mac se compila en local y las descargas se publican a mano en
-  # roydev-dw/promsole-releases (este repo es privado y macOS gasta minutos x10).
+  # roydev-dw/void-rift-releases (este repo es privado y macOS gasta minutos x10).
   windows:
     runs-on: windows-latest
     steps:
@@ -23,10 +23,10 @@ jobs:
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           New-Item -ItemType Directory -Force -Path staging | Out-Null
-          Copy-Item target/release/promsole.exe staging/
+          Copy-Item target/release/void-rift.exe staging/
           Copy-Item LICENSE staging/
           Copy-Item README.md staging/
-          $zip = "Promsole-$ver-windows-x64.zip"
+          $zip = "Void-$ver-windows-x64.zip"
           Compress-Archive -Path staging/* -DestinationPath $zip
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           "$hash  $zip" | Out-File -Encoding ascii SHA256SUMS-windows.txt
@@ -34,6 +34,6 @@ jobs:
         with:
           name: release-windows
           path: |
-            Promsole-*-windows-x64.zip
+            Void-*-windows-x64.zip
             SHA256SUMS-windows.txt
 

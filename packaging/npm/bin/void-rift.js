@@ -31,7 +31,7 @@ try {
 }
 
 if (!fs.existsSync(appPath)) {
-  console.log('Promsole: la app aún no está descargada; descargándola ahora...');
+  console.log('Void: la app aún no está descargada; descargándola ahora...');
   const result = spawnSync(process.execPath, [path.join(__dirname, '..', 'install.js')], {
     stdio: 'inherit',
   });
@@ -59,7 +59,7 @@ try {
 
 const child = spawn(plan.command, plan.args, plan.options);
 child.once('error', (err) => {
-  console.error(`No se pudo abrir Promsole: ${err.message}`);
+  console.error(`No se pudo abrir Void: ${err.message}`);
   process.exitCode = 1;
 });
 child.unref();

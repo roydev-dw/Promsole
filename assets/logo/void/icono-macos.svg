@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><title>Void</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="78%"><stop offset="0" stop-color="#140C24"/><stop offset="1" stop-color="#07040C"/></radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset=".45" stop-color="#9D7BFF" stop-opacity=".4"/><stop offset="1" stop-color="#9D7BFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="disk" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5B3FA8" stop-opacity=".2"/><stop offset=".5" stop-color="#F4F0FC"/><stop offset="1" stop-color="#5B3FA8" stop-opacity=".2"/></linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D2B6FF"/><stop offset="1" stop-color="#9D7BFF" stop-opacity=".1"/></linearGradient>
+  </defs>
+  <g transform="translate(100 100) scale(1.716667) translate(-16 -16)">
+    <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+    <circle cx="256" cy="256" r="170" fill="url(#glow)"/>
+    <path d="M150 226 A112 112 0 0 1 362 226" fill="none" stroke="url(#lens)" stroke-width="10" stroke-linecap="round"/>
+    <g transform="rotate(-12 256 262)"><ellipse cx="256" cy="262" rx="196" ry="40" fill="none" stroke="#9D7BFF" stroke-opacity=".55" stroke-width="10"/></g>
+    <circle cx="256" cy="256" r="92" fill="#030206"/>
+    <circle cx="256" cy="256" r="92" fill="none" stroke="#B89CFF" stroke-width="4"/>
+    <g transform="rotate(-12 256 262)"><path d="M60 262 A196 40 0 0 0 452 262" fill="none" stroke="url(#disk)" stroke-width="14" stroke-linecap="round"/></g>
+  </g>
+</svg>

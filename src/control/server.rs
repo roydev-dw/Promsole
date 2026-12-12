@@ -186,7 +186,7 @@ pub fn test_dir() -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "promsole-test-{}-{}-{}",
+        "void-rift-test-{}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst),
         nanos

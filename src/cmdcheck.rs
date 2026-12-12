@@ -566,7 +566,7 @@ mod tests {
     #[cfg(not(windows))]
     fn probe_names_with_rc(shell: &str, rc_file: &str, rc_body: &str) -> Vec<String> {
         let home = std::env::temp_dir().join(format!(
-            "promsole-probe-{}-{}",
+            "void-rift-probe-{}-{}",
             std::process::id(),
             rc_file.trim_start_matches('.')
         ));

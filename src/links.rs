@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn resolve_file_solo_si_existe() {
-        let dir = std::env::temp_dir().join(format!("promsole_links_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("void-rift_links_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/a.rs"), "x").unwrap();
         assert_eq!(resolve_file(&dir, "src/a.rs"), Some(dir.join("src/a.rs")));

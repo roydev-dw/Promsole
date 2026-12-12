@@ -1,4 +1,4 @@
-//! Cliente de `promsole ctl …`: habla con la app abierta por loopback.
+//! Cliente de `void-rift ctl …`: habla con la app abierta por loopback.
 
 use super::proto::{CtlCommand, Envelope, Request, parse_args};
 use super::server::{ControlInfo, latest_file};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(130);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const CLOSED: &str = "Promsole no está abierto";
+const CLOSED: &str = "Void no está abierto";
 
 pub fn exit_code_for(resp: &serde_json::Value) -> i32 {
     if resp["ok"].as_bool() == Some(true) {
@@ -73,9 +73,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         CtlCommand::Send(r) => r,
     };
-    let info_path = match std::env::var("PROMSOLE_CONTROL") {
-        Ok(p) if !p.is_empty() => std::path::PathBuf::from(p),
-        _ => latest_file(),
+    // PROMSOLE_CONTROL: respaldo para pestañas abiertas con una versión anterior.
+    let from_env = |k| std::env::var(k).ok().filter(|p| !p.is_empty());
+    let info_path = match from_env("VOID_CONTROL").or_else(|| from_env("PROMSOLE_CONTROL")) {
+        Some(p) => std::path::PathBuf::from(p),
+        None => latest_file(),
     };
     match send(&info_path, &req) {
         Ok(resp) => {

@@ -39,8 +39,8 @@ function runOptional(plan, warning) {
 }
 
 async function install() {
-  if (process.env.PROMSOLE_SKIP_DOWNLOAD === '1') {
-    console.log('Promsole: PROMSOLE_SKIP_DOWNLOAD=1, se omite la descarga de la app.');
+  if (process.env.VOID_SKIP_DOWNLOAD === '1') {
+    console.log('Void: VOID_SKIP_DOWNLOAD=1, se omite la descarga de la app.');
     return;
   }
 
@@ -49,11 +49,11 @@ async function install() {
   const baseUrl = platformLib.releaseUrl(VERSION, '');
   const agent = download.makeAgent();
   const proxy = download.proxyFromEnv();
-  if (proxy) console.log(`Promsole: usando el proxy ${proxy}`);
+  if (proxy) console.log(`Void: usando el proxy ${proxy}`);
 
   fs.mkdirSync(VENDOR_DIR, { recursive: true });
 
-  console.log(`Promsole ${VERSION}: descargando ${asset} desde GitHub...`);
+  console.log(`Void ${VERSION}: descargando ${asset} desde GitHub...`);
   const sums = await download.fetchText(`${baseUrl}SHA256SUMS.txt`, agent);
   const expected = platformLib.expectedChecksum(sums, asset);
 
@@ -70,9 +70,9 @@ async function install() {
     try { fs.unlinkSync(partialZip); } catch { /* no importa */ }
     throw err;
   }
-  console.log(`Promsole: SHA256 verificado (${expected}).`);
+  console.log(`Void: SHA256 verificado (${expected}).`);
 
-  console.log('Promsole: extrayendo la app en vendor/...');
+  console.log('Void: extrayendo la app en vendor/...');
   const plan = platformLib.extractionForPlatform(platform, finalZip, VENDOR_DIR);
   run(plan);
 
@@ -87,19 +87,19 @@ async function install() {
   if (!fs.existsSync(appPath)) {
     throw new Error(`Tras extraer no apareció ${appPath}`);
   }
-  console.log(`Promsole: lista en ${appPath}`);
+  console.log(`Void: lista en ${appPath}`);
 }
 
 function manualInstructions() {
   let asset = 'el zip de tu plataforma';
   try { asset = platformLib.assetForPlatform(process.platform, VERSION); } catch { /* no importa */ }
-  return `Puedes descargar ${asset} a mano desde https://github.com/roydev-dw/promsole-releases/releases/tag/v${VERSION}, `
+  return `Puedes descargar ${asset} a mano desde https://github.com/roydev-dw/void-rift-releases/releases/tag/v${VERSION}, `
     + 'extraerlo y ejecutar la app directamente.';
 }
 
 if (require.main === module) {
   install().catch((err) => {
-    console.error(`\nError al instalar Promsole: ${err.message}`);
+    console.error(`\nError al instalar Void: ${err.message}`);
     console.error(manualInstructions());
     process.exitCode = 1;
   });

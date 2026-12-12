@@ -11,7 +11,7 @@ const https = require('node:https');
 const path = require('node:path');
 const tls = require('node:tls');
 
-const USER_AGENT = 'promsole-npm-installer/0.1.0';
+const USER_AGENT = 'void-rift-npm-installer/0.1.0';
 const MAX_REDIRECTS = 10;
 const TIMEOUT_MS = 120000;
 const REDIRECTS = [301, 302, 303, 307, 308];

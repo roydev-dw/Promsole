@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(deprecated, dead_code)]
-//! Promsole: a block-based terminal with tabs and split panes that
+//! Void: a block-based terminal with tabs and split panes that
 //! keeps its tabs and command history when it's closed.
 
 mod app;
@@ -47,7 +47,7 @@ unsafe extern "system" {
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    // Modo cliente (`promsole ctl …`): habla con la app abierta y sale; no crea ventana.
+    // Modo cliente (`void-rift ctl …`): habla con la app abierta y sale; no crea ventana.
     if args.get(1).map(String::as_str) == Some("ctl") {
         #[cfg(windows)]
         unsafe {
@@ -196,7 +196,7 @@ fn main() -> eframe::Result<()> {
         .collect();
     let session: model::SavedSession = model::load_json(&model::session_path());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Promsole")
+        .with_title("Void")
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))
                 .expect("invalid window icon"),
@@ -237,7 +237,7 @@ fn main() -> eframe::Result<()> {
     }
 
     eframe::run_native(
-        "Promsole",
+        "Void",
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);

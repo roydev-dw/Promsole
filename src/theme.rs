@@ -125,6 +125,18 @@ pub fn themes() -> Vec<Theme> {
                 0x908caa, 0xeb6f92, 0xa0dcbd, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xebbcba, 0xe0def4,
             ]),
         },
+        // Voidwalker: tema propio de Void inspirado en la subclase de Vacío (Destiny 2).
+        Theme {
+            name: "Voidwalker",
+            dark: true,
+            background: c(0x07040c),
+            foreground: c(0xe4def2),
+            accent: c(0x9d7bff),
+            ansi: ansi([
+                0x2a2140, 0xff6b8e, 0x7eddb4, 0xf0c987, 0x7fa6ff, 0xb88cff, 0x86d4ee, 0xc9c2dc,
+                0x5d5378, 0xff9ab3, 0xa6ebcd, 0xf7ddae, 0xa9c3ff, 0xd2b6ff, 0xb2e5f5, 0xf4f0fc,
+            ]),
+        },
     ];
     all.extend(themes_extra::extra_themes());
     all
@@ -253,6 +265,9 @@ fn hue_distance(a: f32, b: f32) -> f32 {
     d.min(360.0 - d)
 }
 
+/// Temas cuya interfaz se tiñe con el acento en vez del texto.
+const ACCENT_CHROME: &[&str] = &["Voidwalker"];
+
 impl Theme {
     pub fn palette(&self) -> Palette {
         Palette {
@@ -308,23 +323,34 @@ impl Theme {
         }
     }
 
+    /// Color hacia el que se mezcla el fondo para derivar la interfaz.
+    fn chrome_ink(&self) -> Color32 {
+        if ACCENT_CHROME.contains(&self.name) { self.accent } else { self.foreground }
+    }
+
     /// Panels, tab bar, menus: a little lifted from the background.
     pub fn surface(&self) -> Color32 {
         // Dark themes need a stronger lift so panels read as distinct from
         // the terminal's near-black background (Dark: ~#1c1c1c on #050505).
-        mix(self.background, self.foreground, if self.dark { 0.09 } else { 0.06 })
+        mix(self.background, self.chrome_ink(), if self.dark { 0.09 } else { 0.06 })
     }
     pub fn surface2(&self) -> Color32 {
-        mix(self.background, self.foreground, 0.11)
+        mix(self.background, self.chrome_ink(), 0.11)
     }
     pub fn border(&self) -> Color32 {
-        mix(self.background, self.foreground, if self.dark { 0.15 } else { 0.16 })
+        mix(self.background, self.chrome_ink(), if self.dark { 0.15 } else { 0.16 })
     }
     pub fn muted(&self) -> Color32 {
-        mix(self.background, self.foreground, 0.55)
+        self.text_tint(mix(self.background, self.foreground, 0.55))
     }
     pub fn faint(&self) -> Color32 {
-        mix(self.background, self.foreground, 0.35)
+        self.text_tint(mix(self.background, self.foreground, 0.35))
+    }
+
+    /// En los temas de `ACCENT_CHROME` el texto secundario toma un 25 % del
+    /// acento (Voidwalker: #887CA7, 5.3:1 sobre el fondo); en el resto, intacto.
+    fn text_tint(&self, c: Color32) -> Color32 {
+        if ACCENT_CHROME.contains(&self.name) { mix(c, self.accent, 0.25) } else { c }
     }
     pub fn error(&self) -> Color32 {
         self.ansi[1]
@@ -408,7 +434,7 @@ impl Theme {
         // elevada sobre los paneles y borde sutil; el padding sale de
         // `popup_style` (spacing.menu_margin).
         v.menu_corner_radius = egui::CornerRadius::same(6);
-        v.window_fill = mix(self.background, self.foreground, if self.dark { 0.14 } else { 0.03 });
+        v.window_fill = mix(self.background, self.chrome_ink(), if self.dark { 0.14 } else { 0.03 });
         v.window_stroke = egui::Stroke::new(1.0, self.border());
         let small_shadow = egui::Shadow {
             offset: [0, 1],
@@ -451,6 +477,24 @@ mod tests {
     fn ratio(a: Color32, b: Color32) -> f32 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn el_tema_void_existe_y_su_texto_es_legible() {
+        let th = by_name("Voidwalker");
+        assert_eq!(th.name, "Voidwalker");
+        assert!(ratio(th.foreground, th.background) >= 4.5);
+        assert!(ratio(th.accent, th.background) >= 4.5);
+    }
+
+    #[test]
+    fn la_interfaz_de_void_se_tiñe_con_el_acento() {
+        let th = by_name("Voidwalker");
+        assert_eq!(th.surface(), mix(th.background, th.accent, 0.09));
+        assert!(ratio(th.foreground, th.surface()) >= 4.5);
+        assert!(ratio(th.foreground, th.surface2()) >= 4.5);
+        let dark = by_name("Dark");
+        assert_eq!(dark.surface(), mix(dark.background, dark.foreground, 0.09));
     }
 
     #[test]

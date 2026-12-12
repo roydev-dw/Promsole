@@ -1,6 +1,6 @@
 [package]
-name = "promsole"
-version = "0.1.23"
+name = "void-rift"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]

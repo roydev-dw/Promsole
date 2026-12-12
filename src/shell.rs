@@ -22,7 +22,7 @@ const OSC_COMMAND_END: &str = "\x1b]133;D;";
 const OSC_CWD: &str = "\x1b]7;file://";
 const OSC_BEL: &str = "\x07";
 
-const ZSH_ENV: &str = r#"# Promsole shell integration (zsh)
+const ZSH_ENV: &str = r#"# Void shell integration (zsh)
 __ts_zdotdir="$ZDOTDIR"
 ZDOTDIR="${TS_USER_ZDOTDIR:-$HOME}"
 [ -f "$ZDOTDIR/.zshenv" ] && source "$ZDOTDIR/.zshenv"
@@ -69,7 +69,7 @@ const ZSH_LOGIN: &str = r#"__ts_zdotdir="$ZDOTDIR"; ZDOTDIR="$TS_USER_ZDOTDIR"
 ZDOTDIR="$TS_USER_ZDOTDIR"
 "#;
 
-const BASH_RC: &str = r#"# Promsole shell integration (bash)
+const BASH_RC: &str = r#"# Void shell integration (bash)
 if [ -f "$HOME/.bash_profile" ]; then source "$HOME/.bash_profile";
 elif [ -f "$HOME/.bashrc" ]; then source "$HOME/.bashrc"; fi
 __ts_node_version() {
@@ -109,8 +109,8 @@ PS1=''; PS2=''
 /// Plantilla del script de integración para PowerShell. Los tokens `__PS_*__` se
 /// sustituyen por los bytes reales de los marcadores al generar el script, para
 /// que zsh y PowerShell emitan exactamente lo mismo que espera `stream.rs`.
-const PS_INTEGRATION_TEMPLATE: &str = r##"# Promsole shell integration (PowerShell)
-# Generado por Promsole. No editar a mano.
+const PS_INTEGRATION_TEMPLATE: &str = r##"# Void shell integration (PowerShell)
+# Generado por Void. No editar a mano.
 
 function global:prompt {
     # Fin del comando anterior: OSC 133;D;<code> BEL.
@@ -166,11 +166,21 @@ pub fn data_dir() -> PathBuf {
         }
     }
     let base = dirs::data_dir().unwrap_or_else(|| std::env::temp_dir());
-    let dir = base.join("Promsole");
-    // Migrate data saved under the app's previous name.
-    let old = base.join("Terminal Studio");
-    if !dir.exists() && old.is_dir() {
-        let _ = std::fs::rename(&old, &dir);
+    migrate_data_dir(&base)
+}
+
+/// Devuelve `base/Void`; si no existe, le renombra los datos guardados bajo
+/// los nombres anteriores de la app (`Promsole`, y antes `Terminal Studio`).
+fn migrate_data_dir(base: &Path) -> PathBuf {
+    let dir = base.join("Void");
+    if !dir.exists() {
+        for old in ["Promsole", "Terminal Studio"] {
+            let old = base.join(old);
+            if old.is_dir() {
+                let _ = std::fs::rename(&old, &dir);
+                break;
+            }
+        }
     }
     dir
 }
@@ -185,7 +195,7 @@ fn write_integration(dir: &Path) -> std::io::Result<()> {
     std::fs::write(dir.join("shell").join("bashrc"), BASH_RC)?;
     // Mismo script en todos los sistemas: en Windows lo usa PowerShell y en
     // los demás queda disponible sin coste para fines de depuración.
-    std::fs::write(dir.join("promsole-integration.ps1"), powershell_integration_script())?;
+    std::fs::write(dir.join("void-integration.ps1"), powershell_integration_script())?;
     Ok(())
 }
 
@@ -277,7 +287,7 @@ impl Shell {
             cmd.arg("-ExecutionPolicy");
             cmd.arg("Bypass");
             cmd.arg("-File");
-            cmd.arg(dir.join("promsole-integration.ps1"));
+            cmd.arg(dir.join("void-integration.ps1"));
         } else if matches!(lower.as_str(), "cmd" | "cmd.exe") {
             // cmd.exe no entiende nuestras secuencias: se lanza sin integración.
         } else {
@@ -287,13 +297,17 @@ impl Shell {
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Promsole");
+        cmd.env("TERM_PROGRAM", "Void");
         cmd.env_remove("TERM_SESSION_ID");
-        // Control remoto: `"$PROMSOLE_CLI" ctl …` habla con esta instancia.
+        // Control remoto: `"$VOID_CLI" ctl …` habla con esta instancia. Se siguen
+        // exportando PROMSOLE_* con los mismos valores por las skills ya instaladas.
+        let control = crate::control::server::instance_file();
         if let Ok(exe) = std::env::current_exe() {
+            cmd.env("VOID_CLI", &exe);
             cmd.env("PROMSOLE_CLI", exe);
         }
-        cmd.env("PROMSOLE_CONTROL", crate::control::server::instance_file());
+        cmd.env("VOID_CONTROL", &control);
+        cmd.env("PROMSOLE_CONTROL", control);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -430,6 +444,58 @@ fn nz(v: u16) -> NonZeroU16 {
 mod tests {
     use super::*;
     use crate::term::Marker;
+
+    fn temp_base(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("void-rift-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn migra_promsole_a_void_conservando_archivos() {
+        let base = temp_base("migra-promsole");
+        std::fs::create_dir_all(base.join("Promsole")).unwrap();
+        std::fs::write(base.join("Promsole").join("session.json"), "datos").unwrap();
+        let dir = migrate_data_dir(&base);
+        assert_eq!(dir, base.join("Void"));
+        assert_eq!(std::fs::read_to_string(dir.join("session.json")).unwrap(), "datos");
+        assert!(!base.join("Promsole").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn migracion_no_pisa_void_existente() {
+        let base = temp_base("no-pisa");
+        std::fs::create_dir_all(base.join("Void")).unwrap();
+        std::fs::write(base.join("Void").join("a.json"), "nuevo").unwrap();
+        std::fs::create_dir_all(base.join("Promsole")).unwrap();
+        std::fs::write(base.join("Promsole").join("a.json"), "viejo").unwrap();
+        let dir = migrate_data_dir(&base);
+        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "nuevo");
+        assert!(base.join("Promsole").join("a.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn migracion_cae_a_terminal_studio() {
+        let base = temp_base("terminal-studio");
+        std::fs::create_dir_all(base.join("Terminal Studio")).unwrap();
+        std::fs::write(base.join("Terminal Studio").join("h.json"), "antiguo").unwrap();
+        let dir = migrate_data_dir(&base);
+        assert_eq!(std::fs::read_to_string(dir.join("h.json")).unwrap(), "antiguo");
+        assert!(!base.join("Terminal Studio").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn migracion_sin_nada_no_crea_ni_mueve() {
+        let base = temp_base("vacio");
+        let dir = migrate_data_dir(&base);
+        assert_eq!(dir, base.join("Void"));
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn keep_polling_corta_por_tiempo_o_por_bytes() {

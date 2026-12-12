@@ -180,7 +180,7 @@ use objc2_user_notifications::{
 define_class!(
     // Sin este delegado macOS no muestra el banner si la app está en primer plano.
     #[unsafe(super(NSObject))]
-    #[name = "PromsoleNotificationDelegate"]
+    #[name = "VoidNotificationDelegate"]
     struct NotificationDelegate;
 
     unsafe impl NSObjectProtocol for NotificationDelegate {}
@@ -243,7 +243,7 @@ fn native_notification_identifier() -> String {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!("app.promsole.Promsole.{timestamp}.{sequence}")
+    format!("app.void-rift.Void.{timestamp}.{sequence}")
 }
 
 #[cfg(target_os = "macos")]

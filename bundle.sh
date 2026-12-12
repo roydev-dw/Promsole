@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds "Promsole.app" (a normal macOS app) in dist/.
-# Usage: ./bundle.sh              -> builds target/release/promsole with cargo
+# Builds "Void.app" (a normal macOS app) in dist/.
+# Usage: ./bundle.sh              -> builds target/release/void-rift with cargo
 #        BIN=path/to/binary ./bundle.sh -> uses an existing binary (e.g. universal)
 set -e
 cd "$(dirname "$0")"
@@ -17,28 +17,28 @@ fi
 
 if [ -z "${BIN:-}" ]; then
   cargo build --release
-  BIN="target/release/promsole"
+  BIN="target/release/void-rift"
 fi
 if [ ! -f "$BIN" ]; then
   echo "No se encontró el binario: $BIN" >&2
   exit 1
 fi
 
-APP="dist/Promsole.app"
+APP="dist/Void.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/promsole"
-cp assets/Promsole.icns "$APP/Contents/Resources/Promsole.icns"
+cp "$BIN" "$APP/Contents/MacOS/void-rift"
+cp assets/Void.icns "$APP/Contents/Resources/Void.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Promsole</string>
-  <key>CFBundleDisplayName</key><string>Promsole</string>
-  <key>CFBundleIdentifier</key><string>app.promsole.Promsole</string>
-  <key>CFBundleExecutable</key><string>promsole</string>
-  <key>CFBundleIconFile</key><string>Promsole</string>
+  <key>CFBundleName</key><string>Void</string>
+  <key>CFBundleDisplayName</key><string>Void</string>
+  <key>CFBundleIdentifier</key><string>app.void-rift.Void</string>
+  <key>CFBundleExecutable</key><string>void-rift</string>
+  <key>CFBundleIconFile</key><string>Void</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>

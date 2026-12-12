@@ -662,7 +662,7 @@ pub struct HistEntry {
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub ts: i64,
-    /// Origen: "promsole", "zsh" o "bash". Vacío en historiales antiguos: ahí
+    /// Origen: "promsole" (valor histórico de las entradas propias), "zsh" o "bash". Vacío en historiales antiguos: ahí
     /// se deduce (sin carpeta ni código de salida = importada).
     #[serde(default)]
     pub source: String,
@@ -702,7 +702,7 @@ impl History {
         self.entries.iter().filter(|e| e.is_imported()).count()
     }
 
-    /// Entradas generadas en Promsole.
+    /// Entradas generadas en Void.
     pub fn own_count(&self) -> usize {
         self.entries.len() - self.imported_count()
     }
@@ -1005,7 +1005,7 @@ pub const FONT_SIZE_STEP: f32 = 1.0;
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "Dark".into(),
+            theme: "Voidwalker".into(),
             font_size: DEFAULT_FONT_SIZE,
             restore_session: true,
             autosuggestions: true,

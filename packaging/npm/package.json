@@ -1,7 +1,7 @@
 {
-  "name": "promsole",
-  "version": "0.1.23",
-  "description": "Terminal moderna inspirada en Warp con estilo Neovim (app de escritorio para macOS y Windows)",
+  "name": "void-rift",
+  "version": "0.2.0",
+  "description": "Terminal de bloques simple para el día a día, inspirada en Warp (app de escritorio para macOS y Windows)",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,16 +15,16 @@
     "terminal",
     "terminal-emulator",
     "warp",
-    "neovim",
+    "void",
     "rust",
     "egui",
     "desktop",
     "macos",
     "windows",
-    "promsole"
+    "void-rift"
   ],
   "bin": {
-    "promsole": "bin/promsole.js"
+    "void-rift": "bin/void-rift.js"
   },
   "scripts": {
     "postinstall": "node install.js",

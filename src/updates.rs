@@ -15,13 +15,13 @@ use crate::theme;
 use crate::widgets;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const API_URL: &str = "https://api.github.com/repos/roydev-dw/promsole-releases/releases/latest";
-const RELEASES_URL: &str = "https://github.com/roydev-dw/promsole-releases/releases";
+const API_URL: &str = "https://api.github.com/repos/roydev-dw/void-rift-releases/releases/latest";
+const RELEASES_URL: &str = "https://github.com/roydev-dw/void-rift-releases/releases";
 /// Página web de la última release: redirige al tag real y no consume la cuota
 /// de la API (60 consultas por hora e IP, que una oficina comparte).
-const LATEST_WEB_URL: &str = "https://github.com/roydev-dw/promsole-releases/releases/latest";
+const LATEST_WEB_URL: &str = "https://github.com/roydev-dw/void-rift-releases/releases/latest";
 /// Novedades en markdown, servidas por raw.githubusercontent (sin cuota).
-const CHANGELOG_URL: &str = "https://raw.githubusercontent.com/roydev-dw/promsole-releases/main/CHANGELOG.md";
+const CHANGELOG_URL: &str = "https://raw.githubusercontent.com/roydev-dw/void-rift-releases/main/CHANGELOG.md";
 /// Sumidero de `curl -o` para descartar el cuerpo de la redirección.
 #[cfg(windows)]
 const NULL_SINK: &str = "NUL";
@@ -265,6 +265,7 @@ pub(crate) fn hide_console(_cmd: &mut Command) {}
 pub enum Method {
     Homebrew,
     Scoop,
+    ScoopLegacy,
     Npm,
     Winget,
     Manual,
@@ -274,22 +275,26 @@ impl Method {
     /// Comando que actualiza la app; `None` si hay que abrir la página.
     pub fn command(self) -> Option<&'static str> {
         match self {
-            Method::Homebrew => Some("brew update && brew upgrade --cask roydev-dw/tap/promsole"),
-            Method::Scoop => Some("scoop update promsole"),
-            Method::Npm => Some("npm i -g promsole@latest"),
-            Method::Winget => Some("winget upgrade roydev-dw.Promsole"),
+            Method::Homebrew => Some("brew update && brew upgrade --cask roydev-dw/tap/void-rift"),
+            Method::Scoop => Some("scoop update void-rift"),
+            // Instalado con el manifiesto antiguo: Scoop sigue en apps/promsole.
+            Method::ScoopLegacy => Some("scoop update promsole"),
+            Method::Npm => Some("npm i -g void-rift@latest"),
+            Method::Winget => Some("winget upgrade roydev-dw.VoidRift"),
             Method::Manual => None,
         }
     }
 }
 
 /// Decide el método a partir de la ruta del ejecutable y de si existe el
-/// directorio Caskroom de Promsole. Función pura.
+/// directorio Caskroom de Void (o el antiguo de Promsole). Función pura.
 pub fn method_from(exe: &str, caskroom_exists: bool) -> Method {
     let p = exe.replace('\\', "/").to_lowercase();
-    if p.contains("/scoop/apps/promsole/") {
+    if p.contains("/scoop/apps/void-rift/") {
         Method::Scoop
-    } else if p.contains("node_modules/promsole/vendor") {
+    } else if p.contains("/scoop/apps/promsole/") {
+        Method::ScoopLegacy
+    } else if p.contains("node_modules/void-rift/vendor") || p.contains("node_modules/promsole/vendor") {
         Method::Npm
     } else if p.contains("/winget/packages/") {
         Method::Winget
@@ -304,8 +309,13 @@ pub fn detect_method() -> Method {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    let cask = ["/opt/homebrew/Caskroom/promsole", "/usr/local/Caskroom/promsole"]
-        .iter()
+    let cask = [
+        "/opt/homebrew/Caskroom/void-rift",
+        "/usr/local/Caskroom/void-rift",
+        "/opt/homebrew/Caskroom/promsole",
+        "/usr/local/Caskroom/promsole",
+    ]
+    .iter()
         .any(|p| Path::new(p).is_dir());
     method_from(&exe, cask)
 }
@@ -645,18 +655,18 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
     let title_font = app.ui_bold(0.0);
     let sub_font = app.ui_font(-1.0);
     let title = if restart.is_some() {
-        format!("Promsole {} instalada", rel.version)
+        format!("Void {} instalada", rel.version)
     } else {
-        format!("Promsole {} disponible", rel.version)
+        format!("Void {} disponible", rel.version)
     };
     let sub = if restart.is_some() {
         if can_restart {
             "Reinicia para usar la versión nueva.".to_string()
         } else {
-            "Cierra y vuelve a abrir Promsole para terminar.".to_string()
+            "Cierra y vuelve a abrir Void para terminar.".to_string()
         }
     } else if started {
-        "Cuando termine, cierra y vuelve a abrir Promsole".to_string()
+        "Cuando termine, cierra y vuelve a abrir Void".to_string()
     } else {
         format!("Tienes la versión {CURRENT}")
     };
@@ -826,17 +836,17 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
             texts.push((f.layout(t.to_string(), font.clone(), c, inner_w), gap));
         };
         if let Some(v) = &restart {
-            add(&format!("Promsole {v} instalada"), &title_font, th.foreground, 0.0);
+            add(&format!("Void {v} instalada"), &title_font, th.foreground, 0.0);
             if can_restart {
                 add("Reinicia para usar la versión nueva.", &sub_font, th.muted(), 4.0);
                 buttons.push(("Reiniciar ahora".into(), true, "bell_restart", BellClick::Restart));
             } else {
-                add("Cierra y vuelve a abrir Promsole para terminar.", &sub_font, th.muted(), 4.0);
+                add("Cierra y vuelve a abrir Void para terminar.", &sub_font, th.muted(), 4.0);
             }
         } else if let Some(rel) = &pending {
-            add(&format!("Promsole {} disponible", rel.version), &title_font, th.foreground, 0.0);
+            add(&format!("Void {} disponible", rel.version), &title_font, th.foreground, 0.0);
             if started {
-                add("Cuando termine, cierra y vuelve a abrir Promsole", &sub_font, th.muted(), 4.0);
+                add("Cuando termine, cierra y vuelve a abrir Void", &sub_font, th.muted(), 4.0);
             } else {
                 add(&format!("Tienes la versión {CURRENT}"), &sub_font, th.muted(), 4.0);
             }
@@ -850,14 +860,14 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
             buttons.push(("Ver novedades".into(), false, "bell_notes", BellClick::Notes));
         } else if !enabled {
             add("Buscar actualizaciones está desactivado", &title_font, th.foreground, 0.0);
-            add(&format!("Promsole {CURRENT}"), &sub_font, th.muted(), 4.0);
+            add(&format!("Void {CURRENT}"), &sub_font, th.muted(), 4.0);
             link = Some((
                 f.layout_no_wrap("Activar en Configuración".into(), sub_font.clone(), th.accent),
                 BellClick::Privacy,
             ));
         } else {
             add("Estás al día", &title_font, th.foreground, 0.0);
-            add(&format!("Promsole {CURRENT}"), &sub_font, th.muted(), 4.0);
+            add(&format!("Void {CURRENT}"), &sub_font, th.muted(), 4.0);
             let last = last_check_text(now_secs(), app.updates.last_check());
             add(&last, &sub_font, th.muted(), 2.0);
             if app.updates.failed && !checking {
@@ -1021,11 +1031,22 @@ mod tests {
 
     #[test]
     fn detecta_metodo() {
+        assert_eq!(method_from("/Applications/Void.app/x", true), Method::Homebrew);
+        assert_eq!(method_from("/Applications/Void.app/x", false), Method::Manual);
         assert_eq!(method_from("/Applications/Promsole.app/x", true), Method::Homebrew);
-        assert_eq!(method_from("/Applications/Promsole.app/x", false), Method::Manual);
+        assert_eq!(
+            method_from(r"C:\Users\a\scoop\apps\void-rift\current\void-rift.exe", false),
+            Method::Scoop
+        );
         assert_eq!(
             method_from(r"C:\Users\a\scoop\apps\promsole\current\promsole.exe", false),
-            Method::Scoop
+            Method::ScoopLegacy
+        );
+        assert_eq!(Method::Scoop.command(), Some("scoop update void-rift"));
+        assert_eq!(Method::ScoopLegacy.command(), Some("scoop update promsole"));
+        assert_eq!(
+            method_from("/usr/lib/node_modules/void-rift/vendor/void-rift", false),
+            Method::Npm
         );
         assert_eq!(
             method_from("/usr/lib/node_modules/promsole/vendor/promsole", false),
@@ -1053,7 +1074,7 @@ mod tests {
 
     #[test]
     fn version_del_redirect() {
-        let u = "https://github.com/roydev-dw/promsole-releases/releases/tag/v0.1.15";
+        let u = "https://github.com/roydev-dw/void-rift-releases/releases/tag/v0.1.15";
         assert_eq!(parse_latest_redirect(u), Some("0.1.15".into()));
         // La `v` es opcional; se aceptan barras finales y espacios.
         assert_eq!(
@@ -1071,7 +1092,7 @@ mod tests {
         );
         // También valen rutas relativas, por si el Location no es absoluto.
         assert_eq!(
-            parse_latest_redirect("/roydev-dw/promsole-releases/releases/tag/v0.1.15"),
+            parse_latest_redirect("/roydev-dw/void-rift-releases/releases/tag/v0.1.15"),
             Some("0.1.15".into())
         );
         assert_eq!(parse_latest_redirect("https://github.com/o/r/releases"), None);

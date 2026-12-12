@@ -162,7 +162,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     a(Action::ClearHistory, "Limpiar historial de comandos", ""),
     a(Action::RestartSession, "Reiniciar sesión", ""),
     a(Action::Keybindings, "Abrir atajos de teclado", "⌘/"),
-    a(Action::ToggleQuake, "Mostrar/ocultar Promsole (global)", "⌥Espacio"),
+    a(Action::ToggleQuake, "Mostrar/ocultar Void (global)", "⌥Espacio"),
     a(Action::Quit, "Salir", "⌘Q"),
 ];
 
@@ -347,7 +347,7 @@ pub struct App {
     pub updates: crate::updates::State,
     /// Rect del área principal en el último cuadro (ancla del aviso).
     pub main_rect: egui::Rect,
-    /// Servidor de control remoto (`promsole ctl …`). `None` en capturas o si
+    /// Servidor de control remoto (`void-rift ctl …`). `None` en capturas o si
     /// no se pudo abrir: la app sigue igual, sin control.
     pub control: Option<crate::control::server::ControlServer>,
     /// Pedidos de control que esperan la aprobación del usuario.
@@ -1222,8 +1222,8 @@ impl App {
         let long = item(
             "Ejecutar",
             "pnpm install --frozen-lockfile && pnpm build:ce && NODE_OPTIONS=\"--max-old-space-size=4096\" pnpm preview:ce --port 4174 --host 127.0.0.1 --strictPort && echo \"listo en http://127.0.0.1:4174/\"",
-            dir("Development/Gustavo Pezzini/Promsole/una carpeta con un nombre bastante largo/y otra más"),
-            target_label(false, Some("promsole"), None),
+            dir("Development/Gustavo Pezzini/Void/una carpeta con un nombre bastante largo/y otra más"),
+            target_label(false, Some("void-rift"), None),
         );
         let close = item(
             "Cerrar la pestaña",
@@ -2055,6 +2055,7 @@ impl App {
             cwd,
             git_branch: git,
             ts: chrono::Local::now().timestamp_millis(),
+            // Valor persistido en history.json: se mantiene para no romper historiales ni versiones anteriores.
             source: "promsole".into(),
         });
         self.history_dirty = true;

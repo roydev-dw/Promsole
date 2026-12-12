@@ -984,8 +984,8 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
         ui,
         app,
         th,
-        "Atajo global para mostrar u ocultar Promsole",
-        "Funciona desde cualquier app: si Promsole está al frente se oculta, si no, aparece con el cursor listo para escribir.",
+        "Atajo global para mostrar u ocultar Void",
+        "Funciona desde cualquier app: si Void está al frente se oculta, si no, aparece con el cursor listo para escribir.",
         |ui| switch(ui, th, &mut s.quake_enabled, Id::new("set_quake_enabled")),
     );
 
@@ -1173,13 +1173,13 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
     let own = app.history.own_count();
     let count_text = if s.import_shell_history && app.history.imported_count() > 0 {
         format!(
-            "{} en Promsole · {} importados de {}",
+            "{} en Void · {} importados de {}",
             thousands(own),
             thousands(app.history.imported_count()),
             app.history.imported_shell_label()
         )
     } else {
-        format!("{} en Promsole", thousands(own))
+        format!("{} en Void", thousands(own))
     };
     row_with_desc(
         ui,
@@ -1214,7 +1214,7 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
     }
 }
 
-/// Sección "Claude Code": estado de la skill de Promsole y botón para
+/// Sección "Claude Code": estado de la skill de Void y botón para
 /// instalarla o actualizarla. El estado se relee del disco cada 2 s como
 /// mucho, así refleja también una instalación hecha desde `ctl install-skill`.
 fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
@@ -1246,11 +1246,11 @@ fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
 
     let state = match status {
         SkillStatus::Missing => "Todavía no está instalada.",
-        SkillStatus::Outdated => "La instalada es de otra versión de Promsole; actualízala.",
-        SkillStatus::Installed => "Instalada en ~/.claude/skills/promsole.",
+        SkillStatus::Outdated => "La instalada es de otra versión de Void; actualízala.",
+        SkillStatus::Installed => "Instalada en ~/.claude/skills/void-rift.",
     };
     let desc = format!(
-        "Permite que Claude Code abra pestañas, levante servidores y prepare workspaces en Promsole. Cada acción la apruebas aquí. {state}"
+        "Permite que Claude Code abra pestañas, levante servidores y prepare workspaces en Void. Cada acción la apruebas aquí. {state}"
     );
     let label = match status {
         SkillStatus::Missing => "Instalar",
@@ -1259,7 +1259,7 @@ fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
     };
     let color = if status == SkillStatus::Installed { th.foreground } else { th.accent };
     let mut clicked = false;
-    row_with_desc(ui, app, th, "Skill de Promsole para Claude Code", &desc, |ui| {
+    row_with_desc(ui, app, th, "Skill de Void para Claude Code", &desc, |ui| {
         clicked = settings_button(ui, th, inter(app, 0.0), label, color, Id::new("install_skill"));
     });
 
@@ -1269,7 +1269,7 @@ fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
                 status = SkillStatus::Installed;
                 (
                     true,
-                    "Lista. Abre claude en una pestaña de Promsole y pídele, por ejemplo, que te prepare un workspace."
+                    "Lista. Abre claude en una pestaña de Void y pídele, por ejemplo, que te prepare un workspace."
                         .to_string(),
                 )
             }
@@ -1368,7 +1368,7 @@ fn privacy(
     check_now: &mut bool,
 ) {
     ui.label(
-        RichText::new("Promsole no envía datos a ningún servidor. Tu historial, pestañas y configuración se guardan sólo en este equipo.")
+        RichText::new("Void no envía datos a ningún servidor. Tu historial, pestañas y configuración se guardan sólo en este equipo.")
             .color(th.muted())
             .size(13.0),
     );
@@ -1415,7 +1415,7 @@ fn privacy(
 
 fn about(ui: &mut Ui, _app: &App, th: &Theme) {
     ui.label(
-        RichText::new("Promsole")
+        RichText::new("Void")
             .font(semibold(22.0))
             .color(th.foreground),
     );

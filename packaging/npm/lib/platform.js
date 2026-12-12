@@ -3,12 +3,12 @@
 /**
  * Funciones puras (sin E/S) para decidir qué asset descargar, cómo extraerlo
  * y cómo lanzar la app según la plataforma. Las usan install.js y
- * bin/promsole.js, y se prueban en test/platform.test.js.
+ * bin/void-rift.js, y se prueban en test/platform.test.js.
  */
 
 const path = require('node:path');
 
-const RELEASE_BASE = 'https://github.com/roydev-dw/promsole-releases/releases/download';
+const RELEASE_BASE = 'https://github.com/roydev-dw/void-rift-releases/releases/download';
 
 function releaseUrl(version, assetName) {
   return `${RELEASE_BASE}/v${version}/${assetName}`;
@@ -17,7 +17,7 @@ function releaseUrl(version, assetName) {
 function assertSupported(platform) {
   if (platform !== 'darwin' && platform !== 'win32') {
     throw new Error(
-      `Plataforma no soportada: ${platform}. Promsole se distribuye sólo para macOS (darwin) y Windows (win32).`,
+      `Plataforma no soportada: ${platform}. Void se distribuye sólo para macOS (darwin) y Windows (win32).`,
     );
   }
 }
@@ -25,15 +25,15 @@ function assertSupported(platform) {
 function assetForPlatform(platform, version) {
   assertSupported(platform);
   return platform === 'darwin'
-    ? `Promsole-${version}-macos.zip`
-    : `Promsole-${version}-windows-x64.zip`;
+    ? `Void-${version}-macos.zip`
+    : `Void-${version}-windows-x64.zip`;
 }
 
 function appPathForPlatform(platform, vendorDir) {
   assertSupported(platform);
   return platform === 'darwin'
-    ? path.join(vendorDir, 'Promsole.app')
-    : path.join(vendorDir, 'promsole.exe');
+    ? path.join(vendorDir, 'Void.app')
+    : path.join(vendorDir, 'void-rift.exe');
 }
 
 function psQuote(value) {

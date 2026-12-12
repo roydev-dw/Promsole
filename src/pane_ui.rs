@@ -3894,12 +3894,14 @@ fn statusline(
             tip: "Cambiar versión de Node",
         });
     }
+    // La hora va en un pill neutro, como la carpeta: el color del modo queda
+    // sólo para el modo, que es lo que indica dónde está la atención.
     if show_time {
         right.push(StatusSeg {
-            parts: vec![(time, mode_fg)],
+            parts: vec![(time, c.c_fg)],
             font: bold.clone(),
-            bg: mode_color,
-            fg: mode_fg,
+            bg: c.c_bg,
+            fg: c.c_fg,
             sep: Sep::Pill,
             gap_after: 0.0,
             icon: None,

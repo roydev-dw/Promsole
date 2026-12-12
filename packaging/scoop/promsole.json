@@ -1,26 +1,36 @@
 {
-  "version": "0.1.23",
-  "description": "Terminal moderna inspirada en Warp con estilo Neovim",
-  "homepage": "https://github.com/roydev-dw/promsole-releases",
+  "version": "0.2.0",
+  "description": "Terminal de bloques simple para el día a día, inspirada en Warp",
+  "homepage": "https://github.com/roydev-dw/void-rift-releases",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/roydev-dw/promsole-releases/releases/download/v0.1.23/Promsole-0.1.23-windows-x64.zip",
-      "hash": "2188d47e4f45a564daf1c37edc4ce1161c020ce0ecb560e6135ffac6e2356778"
+      "url": "https://github.com/roydev-dw/void-rift-releases/releases/download/v0.2.0/Void-0.2.0-windows-x64.zip",
+      "hash": "__SHA256__"
     }
   },
-  "bin": "promsole.exe",
+  "bin": [
+    [
+      "void-rift.exe",
+      "promsole"
+    ],
+    "void-rift.exe"
+  ],
   "shortcuts": [
-    ["promsole.exe", "Promsole"]
+    [
+      "void-rift.exe",
+      "Void"
+    ]
   ],
   "checkver": {
-    "github": "https://github.com/roydev-dw/promsole-releases"
+    "github": "https://github.com/roydev-dw/void-rift-releases"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/roydev-dw/promsole-releases/releases/download/v$version/Promsole-$version-windows-x64.zip"
+        "url": "https://github.com/roydev-dw/void-rift-releases/releases/download/v$version/Void-$version-windows-x64.zip"
       }
     }
-  }
+  },
+  "notes": "Promsole ahora se llama Void. Cuando quieras: scoop uninstall promsole; scoop install void-rift"
 }

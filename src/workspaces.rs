@@ -131,7 +131,7 @@ pub fn group(
     out
 }
 
-/// Agrupa `new_id` en el workspace llamado `name` (flujo de `promsole ctl`).
+/// Agrupa `new_id` en el workspace llamado `name` (flujo de `void-rift ctl`).
 ///
 /// - Si ya existe un workspace con ese nombre, agrega la pestaña al final sin
 ///   cambiar la pestaña activa.

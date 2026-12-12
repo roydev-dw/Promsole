@@ -1,4 +1,4 @@
-//! Protocolo del control remoto (`promsole ctl …`): mensajes JSON de una línea
+//! Protocolo del control remoto (`void-rift ctl …`): mensajes JSON de una línea
 //! y parseo de los argumentos de la CLI.
 
 use serde::{Deserialize, Serialize};
@@ -36,12 +36,12 @@ pub enum CtlCommand {
     InstallSkill,
 }
 
-const USAGE_TAB: &str = "uso: promsole ctl tab --cwd <carpeta> [--run <comando>] [--title <nombre>] [--workspace <nombre>] [--focus]";
-const USAGE_RUN: &str = "uso: promsole ctl run --tab <id> <comando…>";
-const USAGE_LIST: &str = "uso: promsole ctl list";
-const USAGE_READ: &str = "uso: promsole ctl read --tab <id> [--lines <n>]";
-const USAGE_CLOSE: &str = "uso: promsole ctl close --tab <id>";
-const USAGE_ALL: &str = "uso: promsole ctl <tab|run|list|read|close|install-skill> [opciones]";
+const USAGE_TAB: &str = "uso: void-rift ctl tab --cwd <carpeta> [--run <comando>] [--title <nombre>] [--workspace <nombre>] [--focus]";
+const USAGE_RUN: &str = "uso: void-rift ctl run --tab <id> <comando…>";
+const USAGE_LIST: &str = "uso: void-rift ctl list";
+const USAGE_READ: &str = "uso: void-rift ctl read --tab <id> [--lines <n>]";
+const USAGE_CLOSE: &str = "uso: void-rift ctl close --tab <id>";
+const USAGE_ALL: &str = "uso: void-rift ctl <tab|run|list|read|close|install-skill> [opciones]";
 
 /// Resuelve `~`, rutas relativas y absolutas sin tocar el disco.
 pub fn resolve_cwd(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn canonical_dir_resolves_and_reports_missing() {
-        let base = std::env::temp_dir().join(format!("promsole-canon-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("void-rift-canon-{}", std::process::id()));
         std::fs::create_dir_all(base.join("a")).unwrap();
         let raw = base.join("a").join("..").join("a");
         let got = canonical_dir(&raw.to_string_lossy()).unwrap();
