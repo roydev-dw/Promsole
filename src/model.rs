@@ -975,6 +975,33 @@ pub struct Settings {
     /// Mostrar la ventana como desplegable en la mitad superior del monitor.
     #[serde(default)]
     pub quake_dropdown: bool,
+    /// Protector de pantalla tras un rato sin usar la ventana.
+    #[serde(default = "default_true")]
+    pub protector_activo: bool,
+    /// Minutos sin teclado ni ratón antes de mostrarlo.
+    #[serde(default = "default_protector_minutos")]
+    pub protector_minutos: u32,
+    /// Multiplicador del giro y el parpadeo (0.5 lenta, 1.0 normal, 1.5 rápida).
+    #[serde(default = "default_protector_velocidad")]
+    pub protector_velocidad: f32,
+    #[serde(default = "default_true")]
+    pub protector_estrellas_fugaces: bool,
+    /// Hora y pista «pulsa cualquier tecla» al pie del protector.
+    #[serde(default = "default_true")]
+    pub protector_reloj: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Opciones del selector de minutos del protector.
+pub const PROTECTOR_MINUTOS: [u32; 7] = [1, 2, 5, 10, 15, 30, 60];
+fn default_protector_minutos() -> u32 {
+    5
+}
+fn default_protector_velocidad() -> f32 {
+    1.0
 }
 
 fn default_editor_command() -> String {
@@ -1073,6 +1100,11 @@ impl Default for Settings {
             quake_enabled: true,
             quake_hotkey: "Alt+Space".into(),
             quake_dropdown: false,
+            protector_activo: true,
+            protector_minutos: 5,
+            protector_velocidad: 1.0,
+            protector_estrellas_fugaces: true,
+            protector_reloj: true,
         }
     }
 }
@@ -1390,6 +1422,19 @@ mod tests {
         assert!(s.claude_limits);
         let s: Settings = serde_json::from_str(r#"{"claude_limits":false}"#).unwrap();
         assert!(!s.claude_limits);
+    }
+
+    #[test]
+    fn protector_con_valores_por_defecto_y_en_ajustes_viejos() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"Void"}"#).unwrap();
+        assert!(s.protector_activo && s.protector_estrellas_fugaces && s.protector_reloj);
+        assert_eq!(s.protector_minutos, 5);
+        assert!((s.protector_velocidad - 1.0).abs() < f32::EPSILON);
+        let d = Settings::default();
+        assert_eq!((d.protector_minutos, d.protector_activo), (5, true));
+        let s: Settings = serde_json::from_str(r#"{"protector_activo":false,"protector_minutos":15}"#).unwrap();
+        assert!(!s.protector_activo);
+        assert_eq!(s.protector_minutos, 15);
     }
 
     #[test]

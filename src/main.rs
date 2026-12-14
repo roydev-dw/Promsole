@@ -24,6 +24,7 @@ mod mouse;
 mod notify;
 mod overlays;
 mod pane_ui;
+mod protector;
 mod services;
 mod shell;
 mod settings_page;
@@ -198,6 +199,8 @@ fn main() -> eframe::Result<()> {
     let auto_restart_test = args.iter().any(|a| a == "--auto-restart-test");
 
     let open_bell = args.iter().any(|a| a == "--open-bell");
+    // Depuración: muestra el protector de pantalla de inmediato.
+    let show_screensaver = args.iter().any(|a| a == "--screensaver");
 
     let mut run_cmds = Vec::new();
     let mut i = 0;
@@ -318,6 +321,10 @@ fn main() -> eframe::Result<()> {
             }
             if let Some(spec) = &demo_approval {
                 app.demo_approval(spec);
+            }
+            if show_screensaver {
+                app.protector.locked = app.screenshot_on();
+                app.protector.activate(std::time::Instant::now());
             }
             if let Some(page) = open_settings {
                 app.open_settings(page);

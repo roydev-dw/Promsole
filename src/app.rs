@@ -378,6 +378,8 @@ pub struct App {
     pending_workspaces: HashMap<String, u64>,
     /// Atajo global del terminal desplegable (`None` si no se pudo registrar).
     pub quake: Option<crate::quake::Quake>,
+    /// Protector de pantalla por inactividad.
+    pub protector: crate::protector::State,
 }
 
 /// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
@@ -488,6 +490,7 @@ impl App {
             approvals: ApprovalQueue::default(),
             pending_workspaces: HashMap::new(),
             quake: None,
+            protector: crate::protector::State::new(),
         };
         // Las capturas (y el modo de solo lectura, que es una captura) no
         // abren el servidor de control.
@@ -532,6 +535,42 @@ impl App {
 
     /// «Actualizar» del aviso: corre el comando según el método de instalación
     /// en una pestaña nueva, o abre la página de la release.
+    /// `true` en el modo de captura (`--screenshot`).
+    pub fn screenshot_on(&self) -> bool {
+        self.screenshot.is_some()
+    }
+
+    /// Antes de egui: el protector activo consume la entrada y cuenta la inactividad.
+    fn protector_tick(&mut self, ctx: &egui::Context) {
+        use crate::protector as pr;
+        let now = Instant::now();
+        let approval_open = !self.approvals.is_empty();
+        let (on, min) = (self.settings.protector_activo, self.settings.protector_minutos);
+        let p = &mut self.protector;
+        if p.active {
+            if pr::should_dismiss(p.since_active(now), p.input_seen(), approval_open, p.locked) {
+                p.deactivate(now);
+                ctx.request_repaint();
+            }
+        } else if pr::should_activate(on, false, p.idle(now), min, approval_open) {
+            p.activate(now);
+        } else if let Some(wait) = pr::time_until_activation(on, false, p.idle(now), min, approval_open) {
+            // Sin repintar mientras tanto: un solo aviso para cuando venza.
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    /// Cubre la ventana con el protector (a ~30 fps; en pausa si está minimizada).
+    fn protector_paint(&mut self, ctx: &egui::Context) {
+        if !self.protector.active || ctx.input(|i| i.viewport().minimized) == Some(true) {
+            return;
+        }
+        let s = &self.settings;
+        let (vel, fug, reloj) = (s.protector_velocidad.clamp(0.25, 2.0), s.protector_estrellas_fugaces, s.protector_reloj);
+        self.protector.paint(ctx, Instant::now(), vel, fug, reloj);
+        ctx.request_repaint_after(crate::protector::FRAME);
+    }
+
     pub fn start_update(&mut self, ctx: &egui::Context) {
         let Some(rel) = self.updates.pending().cloned() else { return };
         match crate::updates::detect_method().command() {
@@ -912,6 +951,10 @@ impl App {
             focused,
             start_command: t.start_command.clone(),
         });
+        // El comando que corría al cerrar se guarda ya como comando de inicio:
+        // el aviso de reanudación no se persiste y, si se cierra la app otra
+        // vez sin tocarlo, se perdería.
+        self.persist_effective_start(self.tabs.len() - 1);
     }
 
     /// Anota la pestaña en el historial de cerradas (sin Configuración ni
@@ -1370,6 +1413,26 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Comando con el que se levanta la pestaña `ti`: el guardado o, si no
+    /// hay, el que corría en su panel enfocado al cerrar la app (aviso de
+    /// reanudación). Ese aviso sólo se borra al descartarlo o reejecutarlo, no
+    /// al correr otros comandos, así que `git status` y similares no lo pisan.
+    fn effective_start(&self, ti: usize) -> Option<String> {
+        let tab = self.tabs.get(ti)?;
+        let interrupted = self.panes.get(&tab.focused).and_then(|p| p.resume_notice.as_deref());
+        crate::services::effective_start_command(tab.start_command.as_deref(), interrupted)
+    }
+
+    /// Guarda como comando de inicio el efectivo si la pestaña no tenía uno
+    /// (el aviso de reanudación no se persiste: sin esto se perdería).
+    pub fn persist_effective_start(&mut self, ti: usize) {
+        if self.tabs.get(ti).is_some_and(|t| t.start_command.is_none()) {
+            if let Some(c) = self.effective_start(ti) {
+                self.remember_start_command(ti, &c);
+            }
+        }
+    }
+
     /// Estado de cada pestaña de un workspace para levantar/detener/resumir.
     pub fn workspace_tab_states(&self, wi: usize) -> Vec<(u64, crate::services::TabState)> {
         let Some(w) = self.workspaces.get(wi) else { return Vec::new() };
@@ -1382,7 +1445,7 @@ impl App {
                 Some((
                     *id,
                     crate::services::TabState {
-                        has_start: tab.start_command.as_deref().is_some_and(|c| !c.trim().is_empty()),
+                        has_start: self.tab_index(*id).and_then(|ti| self.effective_start(ti)).is_some(),
                         ready: p.alive() && p.ready && p.queued.is_empty(),
                         running,
                         failed: !running && p.blocks.last().and_then(|b| b.exit_code).is_some_and(crate::services::is_failure),
@@ -1397,7 +1460,8 @@ impl App {
         let ids = crate::services::tabs_to_start(&self.workspace_tab_states(wi));
         for id in &ids {
             let Some(ti) = self.tab_index(*id) else { continue };
-            let Some(cmd) = self.tabs[ti].start_command.clone() else { continue };
+            let Some(cmd) = self.effective_start(ti) else { continue };
+            self.remember_start_command(ti, &cmd);
             let pid = self.tabs[ti].focused;
             self.record_history(pid, &cmd);
             if let Some(p) = self.panes.get_mut(&pid) {
@@ -2722,6 +2786,8 @@ impl eframe::App for App {
                 raw_input.events.push(egui::Event::PointerMoved(r.center()));
             }
         }
+        // Al final, para que también cubra la entrada inyectada: el protector la consume.
+        self.protector.filter(&mut raw_input.events, Instant::now());
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -2764,6 +2830,7 @@ impl eframe::App for App {
         // Con un pedido de control remoto en espera, el teclado es del cuadro
         // de confirmación: se toma antes que los atajos y los paneles.
         crate::approval_ui::capture_keys(self, &ctx);
+        self.protector_tick(&ctx);
         // La barra superior todavía asigna el overlay antiguo: lo redirigimos
         // a la pestaña de configuración sin tocar titlebar.rs.
         let pending = match &self.overlay {
@@ -2923,6 +2990,7 @@ impl eframe::App for App {
         }
         crate::approval_ui::show(self, &ctx);
         drop_hint(&self.theme, &ctx);
+        self.protector_paint(&ctx);
     }
 
     fn on_exit(&mut self) {

@@ -16,7 +16,7 @@ use crate::fonts::{medium, semibold};
 use crate::icons;
 use crate::model::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_STEP, NOTIFY_MIN_SECS_MAX, NOTIFY_MIN_SECS_STEP,
-    MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, Settings, SidebarSide,
+    MIN_CONTRAST_MAX, MIN_CONTRAST_OFF, MIN_CONTRAST_STEP, PROTECTOR_MINUTOS, Settings, SidebarSide,
 };
 use crate::shell;
 use crate::theme::{self, Theme};
@@ -698,6 +698,7 @@ fn appearance(
     theme_pick: &mut Option<String>,
     theme_query: &mut String,
     filter: &mut ThemeFilter,
+    preview_saver: &mut bool,
 ) {
     // --- Tema ---
     section_heading(ui, th, "Tema");
@@ -1079,6 +1080,55 @@ fn appearance(
 
     row(ui, app, th, "Atenuar paneles inactivos", |ui| {
         switch(ui, th, &mut s.dim_inactive_panes, Id::new("set_dim"));
+    });
+
+    // --- Protector de pantalla ---
+    section_heading(ui, th, "Protector de pantalla");
+
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Activar el protector",
+        "Tapa la ventana con una animación cuando no la usas. Los comandos siguen corriendo debajo; cualquier tecla o movimiento del ratón lo cierra.",
+        |ui| switch(ui, th, &mut s.protector_activo, Id::new("set_protector")),
+    );
+    row_with_desc(ui, app, th, "Esperar antes de mostrarlo", "Minutos sin teclado ni ratón en la ventana.", |ui| {
+        let start = PROTECTOR_MINUTOS.iter().position(|m| *m >= s.protector_minutos).unwrap_or(2) as f32;
+        let mut idx = start;
+        stepper(ui, app, th, &mut idx, 0.0, (PROTECTOR_MINUTOS.len() - 1) as f32, 1.0, Id::new("set_protector_min"), |v| {
+            format!("{} min", PROTECTOR_MINUTOS[v as usize])
+        });
+        if idx != start {
+            s.protector_minutos = PROTECTOR_MINUTOS[idx as usize];
+        }
+    });
+    row_with_desc(ui, app, th, "Velocidad de la animación", "Giro del disco y de la esfera, y parpadeo de las estrellas.", |ui| {
+        stepper(ui, app, th, &mut s.protector_velocidad, 0.5, 1.5, 0.5, Id::new("set_protector_vel"), |v| {
+            if v < 0.75 { "Lenta" } else if v > 1.25 { "Rápida" } else { "Normal" }.to_string()
+        });
+    });
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Estrellas fugaces",
+        "De vez en cuando cruza una por el fondo.",
+        |ui| switch(ui, th, &mut s.protector_estrellas_fugaces, Id::new("set_protector_fugaces")),
+    );
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Mostrar la hora",
+        "La hora y el aviso para volver, al pie de la pantalla.",
+        |ui| switch(ui, th, &mut s.protector_reloj, Id::new("set_protector_reloj")),
+    );
+    row_with_desc(ui, app, th, "Probar el protector", "Lo muestra ahora; se cierra con cualquier tecla o movimiento.", |ui| {
+        let font = inter(app, 0.0);
+        if settings_button(ui, th, font, "Probar ahora", th.foreground, Id::new("set_protector_probar")) {
+            *preview_saver = true;
+        }
     });
 }
 
@@ -1621,6 +1671,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut theme_pick: Option<String> = None;
     let mut clear_history = false;
     let mut check_now = false;
+    let mut preview_saver = false;
 
     // ------------------------------------------------------ título centrado
     let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
@@ -1689,6 +1740,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                     &mut theme_pick,
                     &mut theme_query,
                     &mut theme_filter,
+                    &mut preview_saver,
                 ),
                 SettingsPage::Features => features(ui, app, &th, &mut s, &mut clear_history),
                 SettingsPage::Keyboard => keyboard(ui, app, &th),
@@ -1737,7 +1789,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         || s.editor_command != app.settings.editor_command
         || s.quake_enabled != app.settings.quake_enabled
         || s.quake_hotkey != app.settings.quake_hotkey
-        || s.quake_dropdown != app.settings.quake_dropdown;
+        || s.quake_dropdown != app.settings.quake_dropdown
+        || s.protector_activo != app.settings.protector_activo
+        || s.protector_minutos != app.settings.protector_minutos
+        || (s.protector_velocidad - app.settings.protector_velocidad).abs() > f32::EPSILON
+        || s.protector_estrellas_fugaces != app.settings.protector_estrellas_fugaces
+        || s.protector_reloj != app.settings.protector_reloj;
     if changed {
         if s.import_shell_history && !app.settings.import_shell_history {
             app.history.reimport_if_missing();
@@ -1755,6 +1812,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     if check_now {
         app.updates.check_now(&ctx);
+    }
+    if preview_saver {
+        app.protector.activate(std::time::Instant::now());
     }
     if clear_history {
         app.do_action(Action::ClearHistory, &ctx);

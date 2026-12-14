@@ -1,5 +1,12 @@
 # Novedades de Void
 
+## 0.2.7
+
+- Protector de pantalla: tras unos minutos sin uso, una singularidad animada cubre la ventana; los comandos siguen corriendo.
+- Se configura en Configuración → Apariencia: espera, velocidad, estrellas fugaces, hora y «Probar ahora».
+- Workspaces: botón «Levantar N» bajo «X/Y corriendo» para arrancar de una vez lo que no corre.
+- Las pestañas restauradas recuerdan el comando que corría al cerrar Void y «Levantar» lo vuelve a lanzar.
+
 ## 0.2.6
 
 - Workspaces: «Levantar todo» y «Detener todo» arrancan o paran los comandos de sus pestañas.

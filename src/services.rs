@@ -11,7 +11,7 @@ use std::collections::HashSet;
 /// Lo que importa de una pestaña para levantarla o detenerla.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabState {
-    /// Tiene un comando de inicio guardado.
+    /// Tiene un comando con el que levantarla (guardado o el de antes de cerrar).
     pub has_start: bool,
     /// Su shell está vivo y listo para recibir un comando (sin cola pendiente).
     pub ready: bool,
@@ -25,6 +25,18 @@ pub struct TabState {
 /// detenciones del usuario, no fallos del servicio.
 pub fn is_failure(exit_code: i32) -> bool {
     !matches!(exit_code, 0 | 130 | 143)
+}
+
+/// Comando con el que se levanta una pestaña: su comando de inicio guardado o,
+/// si no tiene, el que se estaba ejecutando al cerrar la app (`interrupted`,
+/// el aviso de reanudación del panel). `claude` queda fuera del respaldo: su
+/// reanudación tiene su propio ajuste y este botón no debe lanzarlo solo.
+pub fn effective_start_command(start: Option<&str>, interrupted: Option<&str>) -> Option<String> {
+    let clean = |c: &str| Some(c.trim()).filter(|c| !c.is_empty()).map(str::to_string);
+    if let Some(c) = start.and_then(clean) {
+        return Some(c);
+    }
+    interrupted.and_then(clean).filter(|c| c.split_whitespace().next().and_then(|w| w.rsplit('/').next()) != Some("claude"))
 }
 
 /// Pestañas a las que «Levantar todo» les manda su comando de inicio.
@@ -278,6 +290,31 @@ pub fn busy_label(port: Option<u16>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comando_efectivo_prefiere_el_guardado() {
+        assert_eq!(effective_start_command(Some("npm run dev"), Some("sleep 300")).as_deref(), Some("npm run dev"));
+        assert_eq!(effective_start_command(Some("claude"), Some("sleep 300")).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn comando_efectivo_cae_al_interrumpido() {
+        assert_eq!(effective_start_command(None, Some(" npm run start:dev ")).as_deref(), Some("npm run start:dev"));
+        assert_eq!(effective_start_command(Some("  "), Some("sleep 300")).as_deref(), Some("sleep 300"));
+    }
+
+    #[test]
+    fn comando_efectivo_excluye_claude_del_respaldo() {
+        assert_eq!(effective_start_command(None, Some("claude")), None);
+        assert_eq!(effective_start_command(None, Some("/opt/homebrew/bin/claude --model opus")), None);
+        assert_eq!(effective_start_command(None, Some("claudette run")).as_deref(), Some("claudette run"));
+    }
+
+    #[test]
+    fn comando_efectivo_sin_nada_no_levanta() {
+        assert_eq!(effective_start_command(None, None), None);
+        assert_eq!(effective_start_command(Some(""), Some("  ")), None);
+    }
+
     use super::*;
 
     fn st(has_start: bool, ready: bool, running: bool, failed: bool) -> TabState {

@@ -29,6 +29,8 @@ const BLOCK_GAP: f32 = 8.0;
 const CMD_PAD: f32 = 7.0;
 const CMD_RADIUS: f32 = 4.0;
 const PROGRESS_H: f32 = 2.0;
+/// Aire horizontal dentro del botón «Levantar».
+const BTN_PAD_X: f32 = 8.0;
 const STATE_DOT_R: f32 = 3.0;
 
 /// Sangría del texto respecto del borde interior de la tarjeta (columna del título).
@@ -266,6 +268,8 @@ struct Row {
     /// Cuántas pestañas arrancaría «Levantar todo» y cuántas detendría «Detener todo».
     start_n: usize,
     stop_m: usize,
+    /// Nombres de las pestañas que arrancaría el botón «Levantar».
+    start_names: Vec<String>,
     info: Option<Info>,
 }
 
@@ -358,7 +362,12 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
                 .filter_map(|id| app.tabs.iter().find(|t| t.id == *id))
                 .map(|t| app.tab_title(t))
                 .collect();
-            let (start_n, stop_m) = (crate::services::tabs_to_start(&states).len(), crate::services::tabs_to_stop(&states).len());
+            let start_names: Vec<String> = crate::services::tabs_to_start(&states)
+                .iter()
+                .filter_map(|id| app.tabs.iter().find(|t| t.id == *id))
+                .map(|t| app.tab_title(t))
+                .collect();
+            let (start_n, stop_m) = (start_names.len(), crate::services::tabs_to_stop(&states).len());
             let info = pane.and_then(|p| pick_info(p.server.busy, p.server.url.clone()));
             Some((
                 i,
@@ -385,6 +394,7 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
                     failed_names,
                     start_n,
                     stop_m,
+                    start_names,
                     info,
                 },
             ))
@@ -706,8 +716,9 @@ fn paint_branch(p: &egui::Painter, font: FontId, color: Color32, text: &str, x: 
 
 /// Alto de la tarjeta según su contenido: título + ruta (más la rama si va en
 /// su propia línea), la caja de estado (último comando, resumen o «te
-/// necesita»), la línea de servidor y la barra de progreso (sólo en curso).
-fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>, info: bool, bar: bool) -> f32 {
+/// necesita»), la línea de servidor, el botón «Levantar» (workspaces con algo
+/// que levantar) y la barra de progreso (sólo en curso).
+fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>, info: bool, start_btn: bool, bar: bool) -> f32 {
     2.0 * CARD_PAD
         + title_h
         + LINE_GAP
@@ -715,7 +726,13 @@ fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>,
         + if branch_line { LINE_GAP + path_h } else { 0.0 }
         + cmd_h.map(|h| BLOCK_GAP + h + 2.0 * CMD_PAD).unwrap_or(0.0)
         + if info { info_gap(cmd_h.is_some()) + path_h } else { 0.0 }
+        + if start_btn { BLOCK_GAP + start_btn_h(path_h) } else { 0.0 }
         + if bar { BLOCK_GAP + PROGRESS_H } else { 0.0 }
+}
+
+/// Alto del botón «Levantar»: la fila de texto más aire arriba y abajo.
+fn start_btn_h(path_h: f32) -> f32 {
+    path_h + 8.0
 }
 
 /// Aire antes de la línea de servidor: más si va bajo la caja de estado.
@@ -727,8 +744,8 @@ fn info_gap(after_box: bool) -> f32 {
 struct CardHits {
     fill: Color32,
     close: Rect,
-    /// Botón ▶ «Levantar todo» (sólo workspaces con algo que levantar, en hover).
-    play: Option<Rect>,
+    /// Botón «Levantar N» (sólo workspaces con algo que levantar).
+    start: Option<Rect>,
     /// Caja del resumen cuando hay fallos: un clic activa la primera pestaña fallida.
     status: Option<Rect>,
     /// Enlace `localhost:PUERTO`.
@@ -826,21 +843,8 @@ fn paint_card(
         Indicator::None => {}
     }
 
-    // Workspace con algo que levantar: en hover, el ▶ ocupa el lugar del contador.
-    let play = (is_ws && hovered && row.start_n > 0).then(|| {
-        let right = right_edge.min(close.left() - 2.0);
-        Rect::from_center_size(pos2(right - widgets::CLOSE_SIZE / 2.0, cy), vec2(widgets::CLOSE_SIZE, widgets::CLOSE_SIZE))
-    });
-    if let Some(pr) = play {
-        let over = ui.rect_contains_pointer(pr);
-        if over {
-            p.rect_filled(pr, icons::BTN_RADIUS, theme::mix(th.surface(), th.foreground, 0.12));
-        }
-        icons::play(&p, pr, if over { th.foreground } else { th.muted() });
-        right_edge = pr.left() - 4.0;
-    }
     // Workspace: contador de pestañas a la izquierda del indicador.
-    if is_ws && play.is_none() {
+    if is_ws {
         let badge = if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) };
         let bw = p.layout_no_wrap(badge.clone(), f.path.clone(), th.muted()).size().x;
         p.text(pos2(right_edge, cy), Align2::RIGHT_CENTER, badge, f.path.clone(), th.muted());
@@ -954,6 +958,27 @@ fn paint_card(
         y += f.path_h;
     }
 
+    // ------------------------------------- fila 3d: botón «Levantar N»
+    let mut start_rect = None;
+    if is_ws && row.start_n > 0 {
+        y += BLOCK_GAP;
+        let label = format!("Levantar {}", row.start_n);
+        let font = f.path.clone();
+        let tw = p.layout_no_wrap(label.clone(), font.clone(), th.foreground).size().x;
+        let h = start_btn_h(f.path_h);
+        let w = (BTN_PAD_X + 14.0 + 4.0 + tw + BTN_PAD_X).min(r - text_x);
+        let br = Rect::from_min_size(pos2(text_x, y), vec2(w, h));
+        let over = ui.rect_contains_pointer(br);
+        let bg = if over { theme::mix(fill, th.foreground, 0.12) } else { Color32::TRANSPARENT };
+        p.rect_filled(br, CMD_RADIUS, bg);
+        p.rect_stroke(br, CMD_RADIUS, Stroke::new(1.0, if over { th.muted() } else { th.border() }), StrokeKind::Inside);
+        let color = if over { th.foreground } else { soft };
+        icons::play(&p, Rect::from_center_size(pos2(br.left() + BTN_PAD_X + 7.0, br.center().y), vec2(14.0, 14.0)), color);
+        p.with_clip_rect(br).text(pos2(br.left() + BTN_PAD_X + 18.0, br.center().y), Align2::LEFT_CENTER, label, font, color);
+        start_rect = Some(br);
+        y = br.bottom();
+    }
+
     // --------------------------------------------- fila 3b: barra de progreso
     if let Some(bar) = row.bar {
         y += BLOCK_GAP;
@@ -964,7 +989,7 @@ fn paint_card(
         }
     }
 
-    CardHits { fill, close, play, status: status_rect, link: link_rect }
+    CardHits { fill, close, start: start_rect, status: status_rect, link: link_rect }
 }
 
 /// Panel lateral (izquierdo o derecho según `Settings::sidebar_side`). Llamar desde `App::ui` cuando `sidebar_visible` es true.
@@ -1130,7 +1155,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         let disponible = ui.available_width() - 2.0 * CARD_PAD - TITLE_INDENT;
                         plan_path_row(&medir, &row.path, ancho_rama, ancho_cambios, disponible)
                     };
-                    let card_h = card_height(title_h, path_h, plan.branch_line, line.map(|_| cmd_h), row.info.is_some(), row.bar.is_some());
+                    let card_h = card_height(title_h, path_h, plan.branch_line, line.map(|_| cmd_h), row.info.is_some(), row.start_n > 0, row.bar.is_some());
                     let slot = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover()).0;
                     // La tarjeta ocupa todo el ancho del panel (8px de margen).
                     let rect = slot;
@@ -1175,8 +1200,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let hits = paint_card(ui, &th, row, rect, active, hovered, in_center, line, &fonts);
                     let (fill, close_rect) = (hits.fill, hits.close);
                     let mut swallowed = false;
-                    if let Some(pr) = hits.play {
-                        let presp = ui.interact(pr, id.with("play"), Sense::click()).tip(format!("Levantar todo ({})", row.start_n));
+                    if let Some(pr) = hits.start {
+                        let tip = format!("Levanta: {}", row.start_names.join(", "));
+                        let presp = ui.interact(pr, id.with("start"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip);
                         if presp.clicked() {
                             start_ws = row.workspace;
                         }
@@ -1557,17 +1583,23 @@ mod tests {
 
     #[test]
     fn alto_de_tarjeta_crece_con_el_contenido() {
-        let base = card_height(14.0, 12.0, false, None, false, false);
+        let base = card_height(14.0, 12.0, false, None, false, false, false);
         assert_eq!(base, 2.0 * CARD_PAD + 14.0 + LINE_GAP + 12.0);
-        assert!(card_height(14.0, 12.0, false, Some(11.0), false, false) > base);
-        assert_eq!(card_height(14.0, 12.0, false, None, false, true), base + BLOCK_GAP + PROGRESS_H);
-        assert_eq!(card_height(14.0, 12.0, true, None, false, false), base + LINE_GAP + 12.0);
+        assert!(card_height(14.0, 12.0, false, Some(11.0), false, false, false) > base);
+        assert_eq!(card_height(14.0, 12.0, false, None, false, false, true), base + BLOCK_GAP + PROGRESS_H);
+        assert_eq!(card_height(14.0, 12.0, true, None, false, false, false), base + LINE_GAP + 12.0);
         // La línea de servidor suma su alto y más aire si va bajo la caja de estado.
-        assert_eq!(card_height(14.0, 12.0, false, None, true, false), base + LINE_GAP + 12.0);
+        assert_eq!(card_height(14.0, 12.0, false, None, true, false, false), base + LINE_GAP + 12.0);
         assert_eq!(
-            card_height(14.0, 12.0, false, Some(11.0), true, false),
-            card_height(14.0, 12.0, false, Some(11.0), false, false) + BLOCK_GAP + 12.0
+            card_height(14.0, 12.0, false, Some(11.0), true, false, false),
+            card_height(14.0, 12.0, false, Some(11.0), false, false, false) + BLOCK_GAP + 12.0
         );
+    }
+
+    #[test]
+    fn alto_de_tarjeta_suma_el_boton_levantar() {
+        let base = card_height(14.0, 12.0, false, None, false, false, false);
+        assert_eq!(card_height(14.0, 12.0, false, None, false, true, false), base + BLOCK_GAP + start_btn_h(12.0));
     }
 
     #[test]
