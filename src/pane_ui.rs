@@ -2156,12 +2156,14 @@ fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
     };
     let app_cursor = shell.screen.screen().application_cursor();
     let bracketed = shell.screen.screen().bracketed_paste();
+    let mut typed = false;
     for e in events {
         match e {
             Event::Text(t) => {
                 let cmdish = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
                 if !cmdish {
                     shell.write(t.as_bytes());
+                    typed = true;
                 }
             }
             Event::Paste(t) => {
@@ -2172,6 +2174,7 @@ fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
                 } else {
                     shell.write(t.as_bytes());
                 }
+                typed = true;
             }
             Event::Key {
                 key,
@@ -2181,10 +2184,14 @@ fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
             } => {
                 if let Some(b) = key_bytes(key, modifiers, app_cursor) {
                     shell.write(&b);
+                    typed = true;
                 }
             }
             _ => {}
         }
+    }
+    if typed {
+        pane.last_key = Some(std::time::Instant::now());
     }
 }
 

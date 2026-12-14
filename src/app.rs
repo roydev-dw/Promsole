@@ -33,6 +33,8 @@ pub enum Action {
     MoveTabRight,
     GroupWithNext,
     RenameTab,
+    StartWorkspace,
+    StopWorkspace,
     CycleTabColor,
     ClearBlocks,
     Find,
@@ -98,6 +100,8 @@ pub const ACTIONS: &[ActionInfo] = &[
         "",
     ),
     a(Action::RenameTab, "Renombrar la pestaña actual", ""),
+    a(Action::StartWorkspace, "Levantar workspace", ""),
+    a(Action::StopWorkspace, "Detener workspace", ""),
     a(
         Action::CycleTabColor,
         "Ciclar color de la pestaña actual",
@@ -204,6 +208,11 @@ pub enum Overlay {
     },
     /// Renombrar un workspace desde la tarjeta de la barra lateral.
     RenameWorkspace {
+        index: usize,
+        text: String,
+    },
+    /// Editar el comando de inicio de una pestaña («Levantar todo»).
+    StartCommand {
         index: usize,
         text: String,
     },
@@ -326,6 +335,13 @@ pub struct App {
     /// Bandera de depuración: abre un overlay (paleta, temas, historial o
     /// renombrar) tras 70 cuadros, para las capturas.
     pub debug_overlay: Option<Overlay>,
+    /// Depuración: texto con el que arranca el overlay de renombrar (`--overlay-text`).
+    pub debug_overlay_text: Option<String>,
+    /// Depuración: teclas por inyectar, una por cuadro (`--keys`).
+    pub debug_keys: std::collections::VecDeque<String>,
+    /// Pasos del puntero simulado (`--pointer`).
+    pub debug_pointer: std::collections::VecDeque<String>,
+    pub debug_pointer_on: bool,
     /// Bandera de depuración: abre el menú del + de la barra lateral tras 60 cuadros.
     pub debug_new_menu: bool,
     pub debug_closed_submenu: bool,
@@ -334,6 +350,9 @@ pub struct App {
     pub bell_anchor: Option<egui::Rect>,
     pub debug_bell: bool,
     pub finish_marks: HashMap<u64, crate::notify::FinishMark>,
+    /// Pestañas donde Claude espera al usuario (progreso en pausa); sirve para
+    /// avisar una sola vez por transición.
+    needs_you: std::collections::HashSet<u64>,
     /// Depuración: mantiene el puntero sobre el chip de carpeta (tooltip fijo).
     pub debug_hover_tooltip: bool,
     /// Depuración: simula el puntero sobre la primera tarjeta de la barra lateral.
@@ -446,12 +465,17 @@ impl App {
             picker_opened_frame: 0,
             debug_picker,
             debug_overlay: None,
+            debug_overlay_text: None,
+            debug_keys: Default::default(),
+            debug_pointer: Default::default(),
+            debug_pointer_on: false,
             debug_new_menu: false,
             debug_closed_submenu: false,
             bell_open: false,
             bell_anchor: None,
             debug_bell: false,
             finish_marks: HashMap::new(),
+            needs_you: Default::default(),
             debug_hover_tooltip: false,
             debug_hover_first_card: false,
             debug_fake_card_warnings: 0,
@@ -469,6 +493,12 @@ impl App {
         // abren el servidor de control.
         if app.screenshot.is_none() {
             app.control = crate::control::server::start(cc.egui_ctx.clone()).ok();
+            // La skill de Claude sigue a la versión de Void (solo si ya estaba instalada).
+            std::thread::spawn(|| {
+                if let Some(home) = dirs::home_dir() {
+                    let _ = crate::control::skill::update_if_outdated(&home);
+                }
+            });
         }
         app.apply_style(&cc.egui_ctx);
         app.quake = crate::quake::Quake::new(
@@ -622,6 +652,8 @@ impl App {
             }), // `original` se fija al abrir (tema en uso)
             "history" => Some(Overlay::History { query: String::new(), selected: 0 }),
             "rename" => Some(Overlay::RenameTab { index: 0, text: String::new() }),
+            "rename-workspace" => Some(Overlay::RenameWorkspace { index: 0, text: String::new() }),
+            "start-command" => Some(Overlay::StartCommand { index: 0, text: String::new() }),
             _ => None,
         }
     }
@@ -785,6 +817,7 @@ impl App {
                 color: None,
                 root: Node::Leaf(pid),
                 focused: pid,
+                start_command: None,
             },
         );
         self.active = at;
@@ -877,6 +910,7 @@ impl App {
             color: t.color,
             root,
             focused,
+            start_command: t.start_command.clone(),
         });
     }
 
@@ -1285,7 +1319,7 @@ impl App {
     pub fn spawn_tab(&mut self, ctx: &egui::Context, cwd: PathBuf, activate: bool) -> u64 {
         let pid = self.new_pane(ctx, Some(cwd));
         let id = self.id();
-        self.tabs.push(Tab { id, custom_title: None, color: None, root: Node::Leaf(pid), focused: pid });
+        self.tabs.push(Tab { id, custom_title: None, color: None, root: Node::Leaf(pid), focused: pid, start_command: None });
         if activate {
             self.focus_tab_id(id);
         }
@@ -1311,6 +1345,122 @@ impl App {
 
     /// Comando en curso del panel (o el título del programa si el bloque no
     /// tiene texto, p. ej. un comando que no salió de la línea de entrada).
+    /// Guarda `cmd` como comando de inicio de la pestaña `ti` (lo que Claude
+    /// arranca por el control remoto queda disponible para «Levantar todo»).
+    fn remember_start_command(&mut self, ti: usize, cmd: &str) {
+        let cmd = cmd.trim();
+        if !cmd.is_empty() && self.tabs[ti].start_command.as_deref() != Some(cmd) {
+            self.tabs[ti].start_command = Some(cmd.to_string());
+            self.dirty = true;
+        }
+    }
+
+    /// Texto inicial del editor de comando de inicio: el guardado o, si no
+    /// hay, el comando en curso / el del último bloque.
+    pub fn start_command_prefill(&self, ti: usize) -> String {
+        let Some(tab) = self.tabs.get(ti) else { return String::new() };
+        if let Some(c) = &tab.start_command {
+            return c.clone();
+        }
+        let Some(p) = self.panes.get(&tab.focused) else { return String::new() };
+        p.running
+            .as_ref()
+            .map(|b| b.command.clone())
+            .or_else(|| p.blocks.last().map(|b| b.command.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Estado de cada pestaña de un workspace para levantar/detener/resumir.
+    pub fn workspace_tab_states(&self, wi: usize) -> Vec<(u64, crate::services::TabState)> {
+        let Some(w) = self.workspaces.get(wi) else { return Vec::new() };
+        w.tabs
+            .iter()
+            .filter_map(|id| {
+                let tab = self.tabs.iter().find(|t| t.id == *id)?;
+                let p = self.panes.get(&tab.focused)?;
+                let running = p.is_running();
+                Some((
+                    *id,
+                    crate::services::TabState {
+                        has_start: tab.start_command.as_deref().is_some_and(|c| !c.trim().is_empty()),
+                        ready: p.alive() && p.ready && p.queued.is_empty(),
+                        running,
+                        failed: !running && p.blocks.last().and_then(|b| b.exit_code).is_some_and(crate::services::is_failure),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Manda el comando de inicio a cada pestaña que corresponda; devuelve cuántas.
+    pub fn start_workspace(&mut self, wi: usize) -> usize {
+        let ids = crate::services::tabs_to_start(&self.workspace_tab_states(wi));
+        for id in &ids {
+            let Some(ti) = self.tab_index(*id) else { continue };
+            let Some(cmd) = self.tabs[ti].start_command.clone() else { continue };
+            let pid = self.tabs[ti].focused;
+            self.record_history(pid, &cmd);
+            if let Some(p) = self.panes.get_mut(&pid) {
+                p.run(&cmd);
+            }
+        }
+        if !ids.is_empty() {
+            self.dirty = true;
+        }
+        ids.len()
+    }
+
+    /// Ctrl+C (0x03) a cada pestaña del workspace con un comando en curso.
+    pub fn stop_workspace(&mut self, wi: usize) -> usize {
+        let ids = crate::services::tabs_to_stop(&self.workspace_tab_states(wi));
+        for id in &ids {
+            let Some(ti) = self.tab_index(*id) else { continue };
+            if let Some(shell) = self.panes.get_mut(&self.tabs[ti].focused).and_then(|p| p.shell.as_mut()) {
+                shell.write(&[0x03]);
+            }
+        }
+        ids.len()
+    }
+
+    /// Pestañas con un panel cuyo comando informa progreso en pausa
+    /// (`9;4;4`: Claude espera al usuario).
+    pub fn tabs_needing_you(&self) -> std::collections::HashSet<u64> {
+        self.tabs.iter().filter(|t| self.tab_needs_you(t)).map(|t| t.id).collect()
+    }
+
+    pub fn tab_needs_you(&self, tab: &Tab) -> bool {
+        let mut leaves = Vec::new();
+        tab.root.leaves(&mut leaves);
+        leaves.iter().any(|id| {
+            self.panes.get(id).and_then(|p| p.running.as_ref()).is_some_and(|b| matches!(b.progress, Some(crate::term::Progress::Paused(_))))
+        })
+    }
+
+    /// Avisa una sola vez cuando una pestaña pasa a «Claude te necesita».
+    fn announce_needs_you(&mut self, ctx: &egui::Context) {
+        let now = self.tabs_needing_you();
+        let started = crate::services::new_needs(&self.needs_you, &now);
+        self.needs_you = now;
+        if started.is_empty() {
+            return;
+        }
+        let focused = ctx.input(|i| i.viewport().focused) == Some(true) && !self.settings_selected;
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let mut announced = false;
+        for id in started {
+            if !crate::services::should_notify_needs(self.settings.notify_on_finish, focused, active_id == Some(id)) {
+                continue;
+            }
+            let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { continue };
+            let content = crate::notify::needs_you_content(&self.tab_title(tab), self.tab_workspace_name(id).as_deref());
+            crate::notify::send_system_notification(&content);
+            announced = true;
+        }
+        if announced {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+
     fn running_command(pane: &Pane) -> Option<String> {
         let b = pane.running.as_ref()?;
         if !b.command.is_empty() {
@@ -1545,6 +1695,7 @@ impl App {
                     }
                 }
                 if let Some(cmd) = run {
+                    self.remember_start_command(ti, &cmd);
                     let pid = self.tabs[ti].focused;
                     self.record_history(pid, &cmd);
                     if let Some(p) = self.panes.get_mut(&pid) {
@@ -1556,6 +1707,7 @@ impl App {
             }
             Request::Run { tab, command } => {
                 let Some(ti) = self.tab_index(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
+                self.remember_start_command(ti, &command);
                 let pid = self.tabs[ti].focused;
                 self.record_history(pid, &command);
                 if let Some(p) = self.panes.get_mut(&pid) {
@@ -1771,6 +1923,16 @@ impl App {
                     index: self.active,
                     text,
                 };
+            }
+            Action::StartWorkspace => {
+                if let Some(wi) = self.workspace_of_active() {
+                    self.start_workspace(wi);
+                }
+            }
+            Action::StopWorkspace => {
+                if let Some(wi) = self.workspace_of_active() {
+                    self.stop_workspace(wi);
+                }
             }
             Action::CycleTabColor => {
                 let t = &mut self.tabs[self.active];
@@ -2399,6 +2561,7 @@ impl App {
             self.update_history_exit(&c, code);
         }
         self.announce_completions(completions, ctx);
+        self.announce_needs_you(ctx);
         // Un bloque nuevo puede haber cambiado el estado git del panel.
         for pid in finished_panes {
             if let Some(p) = self.panes.get_mut(&pid) {
@@ -2482,7 +2645,7 @@ impl App {
             .values()
             .any(|p| (p.is_running() || !p.queued.is_empty()) && p.alive());
         let secs = self.started.elapsed().as_secs_f32();
-        if *frames >= 120 && secs > 1.5 && (!busy || secs > 10.0) && !self.screenshot_requested {
+        if *frames >= 120 && secs > 1.5 && (!busy || secs > 10.0) && self.debug_pointer.is_empty() && !self.screenshot_requested {
             self.screenshot_requested = true;
             let path = path.clone();
             let c2 = ctx.clone();
@@ -2511,6 +2674,49 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Depuración: una tecla por cuadro, cuando ya se abrió el overlay/selector.
+        if self.frames >= 70 && !self.debug_keys.is_empty() {
+            // La captura no tiene foco de ventana y egui ignoraría el teclado.
+            raw_input.focused = true;
+        }
+        if self.frames >= 80 {
+            if let Some(tok) = self.debug_keys.pop_front() {
+                if tok.chars().count() == 1 {
+                    raw_input.events.push(egui::Event::Text(tok));
+                } else if let Some(key) = Key::from_name(&tok) {
+                    for pressed in [true, false] {
+                        raw_input.events.push(egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+            }
+        }
+        if self.debug_pointer_on {
+            raw_input.focused = true; // sin foco real, egui descartaría el puntero
+        }
+        // Espera a que los shells estén listos (los menús cambian con ello).
+        if self.frames >= 90 && self.started.elapsed().as_secs_f32() > 5.0 {
+            if let Some(step) = self.debug_pointer.pop_front() {
+                let parts: Vec<&str> = step.split(',').map(str::trim).collect();
+                if let (Some(x), Some(y)) = (parts.first().and_then(|v| v.parse::<f32>().ok()), parts.get(1).and_then(|v| v.parse::<f32>().ok())) {
+                    let pos = egui::pos2(x, y);
+                    raw_input.events.push(egui::Event::PointerMoved(pos));
+                    let button = match parts.get(2).copied() {
+                        Some("click") => Some(egui::PointerButton::Primary),
+                        Some("right") => Some(egui::PointerButton::Secondary),
+                        _ => None,
+                    };
+                    for pressed in button.into_iter().flat_map(|b| [(b, true), (b, false)]) {
+                        raw_input.events.push(egui::Event::PointerButton { pos, button: pressed.0, pressed: pressed.1, modifiers: Modifiers::NONE });
+                    }
+                }
+            }
+        }
         if self.debug_hover_tooltip && self.frames == 70 {
             if let Some(r) = self.chip_anchors.get(&PickerKind::Dir) {
                 raw_input.events.push(egui::Event::PointerMoved(r.center()));
@@ -2608,8 +2814,28 @@ impl eframe::App for App {
                         let text = self.tab_title(&self.tabs[self.active]);
                         Overlay::RenameTab { index: self.active, text }
                     }
+                    // Igual con el workspace activo; sin workspaces, el índice 0
+                    // y el nombre por defecto «Espacio 1».
+                    Overlay::RenameWorkspace { .. } => {
+                        let tab_id = self.tabs[self.active].id;
+                        let index = self.workspaces.iter().position(|w| w.tabs.contains(&tab_id)).unwrap_or(0);
+                        let text = self.workspaces.get(index).map_or("Espacio 1".to_string(), |w| w.name.clone());
+                        Overlay::RenameWorkspace { index, text }
+                    }
+                    Overlay::StartCommand { .. } => {
+                        let text = self.start_command_prefill(self.active);
+                        Overlay::StartCommand { index: self.active, text }
+                    }
                     otro => otro,
                 };
+                if let Some(t) = self.debug_overlay_text.take() {
+                    if let Overlay::RenameTab { text, .. }
+                    | Overlay::RenameWorkspace { text, .. }
+                    | Overlay::StartCommand { text, .. } = &mut self.overlay
+                    {
+                        *text = t;
+                    }
+                }
                 self.debug_overlay = None;
                 self.focus_input = false;
             }

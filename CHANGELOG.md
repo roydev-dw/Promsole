@@ -1,5 +1,13 @@
 # Novedades de Void
 
+## 0.2.6
+
+- Workspaces: «Levantar todo» y «Detener todo» arrancan o paran los comandos de sus pestañas.
+- La tarjeta del workspace muestra cuántos servicios corren y cuáles fallaron.
+- Las tarjetas muestran la dirección local del servidor y avisan si el puerto está ocupado.
+- Opcional (Configuración → Funciones): Void muestra cuándo Claude trabaja y cuándo te necesita.
+- La skill de Claude se actualiza sola, la barra ya no parpadea y la app pesa menos.
+
 ## 0.2.5
 
 - Al renombrar, las flechas mueven el cursor.

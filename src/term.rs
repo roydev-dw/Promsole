@@ -538,7 +538,7 @@ pub enum Progress {
     Error(u8),
     /// Estado 3 (o estado 1 sin porcentaje): sin porcentaje conocido.
     Indeterminate,
-    /// Estado 4: en pausa, 0..=100.
+    /// Estado 4: en pausa, 0..=100 (100 si no se informa).
     Paused(u8),
 }
 
@@ -563,7 +563,8 @@ pub fn parse_progress(state: &str, pct: &str) -> Option<Option<Progress>> {
         1 => Some(Some(pct.map_or(Progress::Indeterminate, Progress::Normal))),
         2 => Some(Some(Progress::Error(pct.unwrap_or(100)))),
         3 => Some(Some(Progress::Indeterminate)),
-        4 => Some(Some(pct.map_or(Progress::Indeterminate, Progress::Paused))),
+        // Sin porcentaje, «en pausa» sigue siendo pausa (Claude te necesita).
+        4 => Some(Some(Progress::Paused(pct.unwrap_or(100)))),
         _ => None,
     }
 }
@@ -585,6 +586,13 @@ mod tests {
 
     fn line_text(line: &[Cell]) -> String {
         line.iter().map(|c| c.ch).collect()
+    }
+
+    #[test]
+    fn estado_4_sin_porcentaje_es_pausa() {
+        assert_eq!(parse_progress("4", ""), Some(Some(Progress::Paused(100))));
+        assert_eq!(parse_progress("4", "30"), Some(Some(Progress::Paused(30))));
+        assert_eq!(parse_progress("3", ""), Some(Some(Progress::Indeterminate)));
     }
 
     #[test]

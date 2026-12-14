@@ -58,9 +58,62 @@ pub fn install(home: &Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// La skill instalada es nuestra si su frontmatter declara `name: void-rift`.
+fn skill_is_ours(home: &Path) -> bool {
+    std::fs::read_to_string(skill_path(home))
+        .is_ok_and(|s| s.lines().take(5).any(|l| l.trim() == "name: void-rift"))
+}
+
+/// Al arrancar: si hay una skill nuestra desactualizada (o solo la vieja
+/// `promsole` nuestra), la reinstala. Nunca instala si no había nada ni toca
+/// un archivo ajeno. Devuelve `true` si escribió.
+pub fn update_if_outdated(home: &Path) -> std::io::Result<bool> {
+    if status(home) != SkillStatus::Outdated {
+        return Ok(false);
+    }
+    let ours = if skill_path(home).exists() { skill_is_ours(home) } else { old_skill_is_ours(home) };
+    if !ours {
+        return Ok(false);
+    }
+    install(home)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actualiza_solo_si_es_nuestra_y_esta_vieja() {
+        let home = temp_home("auto");
+        // Falta: no se instala sin pedirlo.
+        assert!(!update_if_outdated(&home).unwrap());
+        assert!(!skill_path(&home).exists());
+        // Vieja y nuestra: se actualiza.
+        let p = skill_path(&home);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "---\nname: void-rift\n---\nvieja").unwrap();
+        assert!(update_if_outdated(&home).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SKILL);
+        // Al día: nada.
+        assert!(!update_if_outdated(&home).unwrap());
+        // Ajena: intacta.
+        std::fs::write(&p, "---\nname: otra\n---\n").unwrap();
+        assert!(!update_if_outdated(&home).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "---\nname: otra\n---\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn actualiza_la_skill_promsole_propia() {
+        let home = temp_home("auto-old");
+        let old = old_skill_path(&home);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "---\nname: promsole\n---\n").unwrap();
+        assert!(update_if_outdated(&home).unwrap());
+        assert_eq!(status(&home), SkillStatus::Installed);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn temp_home(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

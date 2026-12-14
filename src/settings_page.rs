@@ -1271,6 +1271,7 @@ fn features(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, clear_history:
     );
 
     claude_skill(ui, app, th);
+    claude_hooks(ui, app, th);
 
     section_heading(ui, th, "Entrada");
 
@@ -1415,6 +1416,60 @@ fn claude_skill(ui: &mut Ui, app: &App, th: &Theme) {
                 .font(inter(app, -1.0))
                 .color(if ok { th.muted() } else { th.error() }),
         );
+    }
+}
+
+/// Fila «Mostrar cuándo Claude está trabajando»: activa o quita los hooks de
+/// Claude Code en ~/.claude/settings.json. Solo actúa al pulsar el botón.
+fn claude_hooks(ui: &mut Ui, app: &App, th: &Theme) {
+    use crate::control::claude_hooks::{self as hooks, HooksStatus};
+
+    let Some(home) = dirs::home_dir() else { return };
+    let ctx = ui.ctx().clone();
+    let now = ui.input(|i| i.time);
+    let status_id = Id::new("claude_hooks_status");
+    let msg_id = Id::new("claude_hooks_msg");
+    let cached: Option<(f64, HooksStatus)> = ctx.data_mut(|d| d.get_temp(status_id));
+    let mut status = match cached {
+        Some((t, st)) if now - t < 2.0 => st,
+        _ => {
+            let st = hooks::status(&home);
+            ctx.data_mut(|d| d.insert_temp(status_id, (now, st)));
+            st
+        }
+    };
+
+    let desc = match status {
+        HooksStatus::Installed => "Void muestra la barra de actividad mientras Claude Code trabaja y avisa cuando te necesita. Hay hooks en ~/.claude/settings.json; desactívalo para quitarlos.",
+        HooksStatus::Outdated => "Los hooks de ~/.claude/settings.json son de otra versión de Void; vuelve a activarlos para actualizarlos.",
+        HooksStatus::NotInstalled => "La barra de la pestaña se mueve solo mientras Claude Code trabaja, y avisa cuando te necesita. Añade hooks a ~/.claude/settings.json; puedes quitarlos aquí.",
+    };
+    let label = match status {
+        HooksStatus::Installed => "Desactivar",
+        HooksStatus::Outdated => "Actualizar",
+        HooksStatus::NotInstalled => "Activar",
+    };
+    let color = if status == HooksStatus::NotInstalled { th.accent } else { th.foreground };
+    let mut clicked = false;
+    row_with_desc(ui, app, th, "Mostrar cuándo Claude está trabajando", desc, |ui| {
+        clicked = settings_button(ui, th, inter(app, 0.0), label, color, Id::new("toggle_claude_hooks"));
+    });
+
+    if clicked {
+        let res = if status == HooksStatus::Installed { hooks::uninstall(&home) } else { hooks::install(&home) };
+        status = hooks::status(&home);
+        let msg: (bool, String) = match res {
+            Ok(()) => (true, "Listo. Las sesiones de Claude ya abiertas lo aplican al reiniciarlas.".to_string()),
+            Err(e) => (false, e),
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(status_id, (now, status));
+            d.insert_temp(msg_id, msg);
+        });
+    }
+    if let Some((ok, msg)) = ctx.data_mut(|d| d.get_temp::<(bool, String)>(msg_id)) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(msg).font(inter(app, -1.0)).color(if ok { th.muted() } else { th.error() }));
     }
 }
 

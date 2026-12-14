@@ -24,6 +24,7 @@ mod mouse;
 mod notify;
 mod overlays;
 mod pane_ui;
+mod services;
 mod shell;
 mod settings_page;
 mod sidebar;
@@ -124,6 +125,25 @@ fn main() -> eframe::Result<()> {
         .and_then(|i| args.get(i + 1))
         .filter(|v| !v.starts_with("--"))
         .and_then(|v| app::App::open_debug_overlay(v));
+
+    // Depuración: `--overlay-text` rellena el texto del overlay de renombrar;
+    // `--keys "Left Home x"` inyecta teclas, una por cuadro.
+    let overlay_text = args.iter().position(|a| a == "--overlay-text").and_then(|i| args.get(i + 1)).cloned();
+    // Modo de depuración: puntero simulado, un paso por cuadro desde el 90:
+    // `--pointer "100,112,right ;; 140,150,click ;; wait ;; 205,106"` (mover,
+    // `click`, `right` o `wait`). Sirve para menús contextuales y botones.
+    let debug_pointer: std::collections::VecDeque<String> = args
+        .iter()
+        .position(|a| a == "--pointer")
+        .and_then(|i| args.get(i + 1))
+        .map(|v| v.split(" ;; ").map(|t| t.trim().to_string()).collect())
+        .unwrap_or_default();
+    let debug_keys: std::collections::VecDeque<String> = args
+        .iter()
+        .position(|a| a == "--keys")
+        .and_then(|i| args.get(i + 1))
+        .map(|v| v.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
 
     // Modo de depuración: abre directamente una sección de Configuración.
     let open_settings = args
@@ -246,6 +266,10 @@ fn main() -> eframe::Result<()> {
             fonts::install(&cc.egui_ctx);
             let mut app = app::App::new(cc, screenshot, run_cmds, debug_picker, settings_scroll);
             app.debug_overlay = debug_overlay;
+            app.debug_overlay_text = overlay_text;
+            app.debug_keys = debug_keys;
+            app.debug_pointer_on = !debug_pointer.is_empty();
+            app.debug_pointer = debug_pointer;
             if debug_split {
                 app.do_action(app::Action::SplitRight, &cc.egui_ctx);
             }

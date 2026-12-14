@@ -100,6 +100,13 @@ pub fn bell(p: &egui::Painter, r: Rect, color: Color32) {
     line(p, pos2(c.x - 1.4, c.y + 5.6), pos2(c.x + 1.4, c.y + 5.6), s);
 }
 
+/// Triángulo de «ejecutar» (▶), estilo contorno con el trazo común.
+pub fn play(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = box14(r).center();
+    let pts = vec![pos2(c.x - 3.5, c.y - R + 0.5), pos2(c.x + 4.5, c.y), pos2(c.x - 3.5, c.y + R - 0.5), pos2(c.x - 3.5, c.y - R + 0.5)];
+    p.add(egui::Shape::line(pts, Stroke::new(STROKE, color)));
+}
+
 /// Cruz de cierre (×), misma caja y trazo que el resto.
 pub fn close(p: &egui::Painter, r: Rect, color: Color32) {
     let c = box14(r).center();

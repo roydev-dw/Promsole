@@ -16,6 +16,7 @@ pub struct NotificationContent {
 const MAX_COMMAND_CHARS: usize = 80;
 const SUCCESS_SOUND: &str = "Glass";
 const FAILURE_SOUND: &str = "Basso";
+const NEEDS_YOU_SOUND: &str = "Ping";
 const NOTIFICATION_SCRIPT: [&str; 3] = [
     "on run argv",
     "display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
@@ -125,6 +126,16 @@ pub fn notification_content(completion: &CommandCompletion, place: Option<&str>)
         (format!("✗ Falló: {summary}"), body)
     };
     NotificationContent { title, body, sound: if succeeded { SUCCESS_SOUND } else { FAILURE_SOUND } }
+}
+
+/// Aviso de que Claude espera al usuario en una pestaña.
+pub fn needs_you_content(tab: &str, workspace: Option<&str>) -> NotificationContent {
+    let tab = tab.trim();
+    let body = match workspace.map(str::trim).filter(|w| !w.is_empty() && *w != tab) {
+        Some(w) => format!("{tab} · {w}"),
+        None => tab.to_string(),
+    };
+    NotificationContent { title: "Claude te necesita".to_string(), body, sound: NEEDS_YOU_SOUND }
 }
 
 fn command_summary(command: &str) -> String {
@@ -340,6 +351,14 @@ pub fn combined_mark(marks: impl IntoIterator<Item = Option<FinishMark>>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aviso_de_claude_te_necesita() {
+        let c = needs_you_content("api", Some("Backend"));
+        assert_eq!((c.title.as_str(), c.body.as_str()), ("Claude te necesita", "api · Backend"));
+        assert_eq!(needs_you_content("api", None).body, "api");
+        assert_eq!(needs_you_content("Backend", Some("Backend")).body, "Backend");
+    }
+
     use super::*;
 
     fn completion(command: &str, exit_code: i32, elapsed_secs: f64) -> CommandCompletion {

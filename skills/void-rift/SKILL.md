@@ -56,6 +56,7 @@ for f in "$d"/*; do echo "== ${f##*/}"; cat "$f"; done
    - si no hay ninguna, `ctl tab --cwd … --title <nombre de la carpeta> --workspace <nombre del workspace> --run "<comando>"`.
 3. Una pestaña por carpeta. Si el usuario pide varios comandos para una carpeta (por ejemplo `pnpm build:ce` y `pnpm preview:ce`), encadénalos con `&&` en un solo comando, en el orden pedido.
 4. Espera unos segundos y usa `ctl read --tab <id>` en cada pestaña para confirmar que el servidor arrancó o informar el error.
+5. Void recuerda el comando de cada pestaña que lanzas con `--run` o `ctl run`: después el usuario puede levantar o detener todo el workspace con «Levantar todo» / «Detener todo» (menú de la tarjeta del workspace), sin pasar por ti.
 
 ## Reglas
 

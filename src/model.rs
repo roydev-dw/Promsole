@@ -55,6 +55,8 @@ pub struct Block {
     pub raw_view: bool,
     /// Progreso del comando en curso (OSC 9;4). No se persiste.
     pub progress: Option<crate::term::Progress>,
+    /// Última vez que el comando en curso sacó salida. No se persiste.
+    pub last_output: Option<Instant>,
     /// `true` = bloque de `clear`/`cls`/`reset`: no se guarda al terminar.
     pub discard: bool,
 }
@@ -74,6 +76,7 @@ impl Block {
             used_alt: false,
             raw_view: true,
             progress: None,
+            last_output: None,
             discard: false,
         }
     }
@@ -109,6 +112,7 @@ impl Block {
             used_alt: s.used_alt,
             raw_view: true,
             progress: None,
+            last_output: None,
             discard: false,
         }
     }
@@ -166,6 +170,22 @@ pub struct Pane {
     /// Para otros comandos, se muestra un aviso con botón "Volver a ejecutar".
     pub resume_notice: Option<String>,
     pub completions: Vec<crate::notify::CommandCompletion>,
+    /// Última tecla/texto que el usuario mandó al programa en curso (no se guarda).
+    pub last_key: Option<Instant>,
+    /// URL local y puerto ocupado detectados en la salida (no se guarda).
+    pub server: crate::services::ServerInfo,
+}
+
+fn line_string(line: &[crate::term::Cell]) -> String {
+    line.iter().map(|c| c.ch).collect()
+}
+
+/// Ventana en que la salida se considera eco de lo que escribió el usuario.
+const ECHO_WINDOW: Duration = Duration::from_millis(150);
+
+/// La salida cuenta como actividad del programa salvo que sea eco de una tecla reciente.
+fn counts_as_activity(now: Instant, last_key: Option<Instant>) -> bool {
+    last_key.is_none_or(|k| now.saturating_duration_since(k) >= ECHO_WINDOW)
 }
 
 impl Pane {
@@ -196,6 +216,8 @@ impl Pane {
             git_needs_refresh: false,
             last_git_check: None,
             resume_notice: None,
+            last_key: None,
+            server: Default::default(),
         }
     }
 
@@ -297,6 +319,7 @@ impl Pane {
             self.queued.push_back(command.to_string());
             return;
         }
+        self.server.reset();
         let discard = is_clear_command(command);
         if discard {
             // `clear` borra también los bloques anteriores, como en una terminal normal.
@@ -345,6 +368,7 @@ impl Pane {
                     if self.running.is_none() {
                         // Output the user didn't start from the input (rare).
                         let cwd = self.cwd.to_string_lossy().to_string();
+                        self.server.reset();
                         self.running =
                             Some(Block::new(String::new(), cwd, self.git_branch.clone()));
                     } else if let Some(b) = &mut self.running {
@@ -359,6 +383,9 @@ impl Pane {
                 CommandEnd(code) => {
                     let out = shell.stream.finished.pop_front().unwrap_or_default();
                     shell.stream.reset_mouse();
+                    // Lo último que sacó el comando (p. ej. EADDRINUSE) llega junto al fin.
+                    self.server.scan(out.version, out.dropped_lines(), out.lines.len(), |i| line_string(&out.lines[i]));
+                    self.server.end_command();
                     if let Some(mut b) = self.running.take() {
                         b.output = out;
                         b.exit_code = Some(code);
@@ -413,9 +440,19 @@ impl Pane {
                 }
             }
         }
+        if self.running.is_some() {
+            if let Some(cur) = shell.stream.current.as_ref() {
+                self.server.scan(cur.version, cur.dropped_lines(), cur.lines.len(), |i| line_string(&cur.lines[i]));
+            }
+        }
+        let now = Instant::now();
+        if let Some(b) = self.running.as_mut().filter(|_| counts_as_activity(now, self.last_key)) {
+            b.last_output = Some(now);
+        }
         if !shell.alive {
             shell.stream.reset_mouse();
             self.running = None;
+            self.server.end_command();
             self.ready = false;
             changed = true;
         }
@@ -635,6 +672,8 @@ pub struct Tab {
     pub color: Option<usize>,
     pub root: Node,
     pub focused: PaneId,
+    /// Comando que levanta esta pestaña («Levantar todo» del workspace).
+    pub start_command: Option<String>,
 }
 
 /// Grupo de pestañas que se muestra como una sola tarjeta en la barra lateral.
@@ -1085,6 +1124,8 @@ pub struct SavedTab {
     pub root: SavedNode,
     /// Position of the focused pane among the tab's panes.
     pub focused_index: usize,
+    #[serde(default)]
+    pub start_command: Option<String>,
 }
 
 /// Forma persistida de un workspace: ids de pestaña reemplazados por índices
@@ -1150,6 +1191,7 @@ pub fn save_tab(tab: &Tab, panes: &std::collections::HashMap<PaneId, Pane>) -> O
         color: tab.color,
         root: save_node(&tab.root, panes)?,
         focused_index: leaves.iter().position(|&p| p == tab.focused).unwrap_or(0),
+        start_command: tab.start_command.clone(),
     })
 }
 
@@ -1196,6 +1238,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sesion_antigua_sin_comando_de_inicio_carga() {
+        let old = r#"{"version":1,"active":0,"window":null,"tabs":[{"custom_title":"api","color":null,
+            "root":{"Leaf":{"cwd":"/tmp","blocks":[]}},"focused_index":0}]}"#;
+        let s: SavedSession = serde_json::from_str(old).unwrap();
+        assert_eq!(s.tabs[0].start_command, None);
+        let mut t = s.tabs[0].clone();
+        t.start_command = Some("npm run dev".into());
+        let back: SavedTab = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back.start_command.as_deref(), Some("npm run dev"));
+    }
 
     #[test]
     fn settings_sin_sidebar_side_usa_izquierda() {
@@ -1725,5 +1779,13 @@ mod initials_tests {
         assert_eq!(display_initials("Gustavo Pezzini", Some("abc")), "AB");
         assert_eq!(display_initials("Gustavo Pezzini", Some("  ")), "GP");
         assert_eq!(display_initials("Gustavo Pezzini", None), "GP");
+    }
+
+    #[test]
+    fn el_eco_de_una_tecla_no_cuenta_como_actividad() {
+        let t0 = Instant::now();
+        assert!(counts_as_activity(t0, None));
+        assert!(!counts_as_activity(t0 + Duration::from_millis(50), Some(t0)));
+        assert!(counts_as_activity(t0 + Duration::from_millis(200), Some(t0)));
     }
 }

@@ -138,6 +138,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Overlay::Themes { .. } => themes(app, ctx),
         Overlay::RenameTab { .. } => rename(app, ctx),
         Overlay::RenameWorkspace { .. } => rename_workspace(app, ctx),
+        Overlay::StartCommand { .. } => start_command(app, ctx),
         _ => {}
     }
     crate::context::pickers(app, ctx);
@@ -777,6 +778,63 @@ fn rename_workspace(app: &mut App, ctx: &egui::Context) {
     if enter {
         if let Some(w) = app.workspaces.get_mut(index) {
             w.name = if t.trim().is_empty() { format!("Espacio {}", index + 1) } else { t.trim().to_string() };
+        }
+        app.mark_dirty();
+        app.overlay = Overlay::None;
+        app.focus_input = true;
+    } else if esc {
+        app.overlay = Overlay::None;
+        app.focus_input = true;
+    }
+}
+
+/// Editor del comando de inicio de una pestaña (lo que «Levantar todo» ejecuta).
+fn start_command(app: &mut App, ctx: &egui::Context) {
+    let Overlay::StartCommand { index, text } = &mut app.overlay else { return };
+    let index = *index;
+    let mut t = text.clone();
+    let screen = ctx.content_rect();
+    let (enter, esc) = ctx.input_mut(|i| (
+        i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+        i.consume_key(Modifiers::NONE, Key::Escape),
+    ));
+    let width = 420.0_f32.min(screen.width() - 24.0);
+    let height = widgets::float_form_h(ctx, app);
+    let x = screen.center().x - width / 2.0;
+    let y = screen.top() + screen.height() * 0.22;
+    let a: &App = app;
+    let th = app.theme.clone();
+    egui::Area::new(Id::new("start_command"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            widgets::float_panel(ui.painter(), &th, outer);
+            let pad = widgets::FLOAT_PAD;
+            let header = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, outer.top() + pad),
+                Pos2::new(outer.right() - pad, outer.top() + pad + widgets::float_header_h(ctx, a)),
+            );
+            widgets::float_header(ui, a, header, "Comando de inicio", None, None);
+            let search_top = header.bottom() + widgets::FLOAT_GAP;
+            let search = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, search_top),
+                Pos2::new(outer.right() - pad, search_top + widgets::float_prompt_box_h(ctx, a)),
+            );
+            let foot_top = outer.bottom() - pad - widgets::float_footer_h(ctx, a);
+            let foot = Rect::from_min_max(
+                Pos2::new(outer.left() + pad, foot_top),
+                Pos2::new(outer.right() - pad, outer.bottom() - pad),
+            );
+            widgets::float_footer(ui, a, foot, "", &["↵/⇥ guardar · vacío quita · esc cancelar", "↵ guardar · esc cancelar"]);
+            picker_prompt(a, ui, search, &mut t, "Comando que levanta esta pestaña…", Id::new("start_command_input"));
+        });
+    if let Overlay::StartCommand { text, .. } = &mut app.overlay {
+        *text = t.clone();
+    }
+    if enter {
+        if let Some(tab) = app.tabs.get_mut(index) {
+            tab.start_command = Some(t.trim().to_string()).filter(|c| !c.is_empty());
         }
         app.mark_dirty();
         app.overlay = Overlay::None;

@@ -22,3 +22,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --release
+      - name: Build release
+        run: cargo build --release
+      - name: Smoke test (captura headless)
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          # Sin GPU en el runner: wgpu usa DX12 con el adaptador WARP (software).
+          WGPU_BACKEND: dx12
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'void-data'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $env:TS_DATA_DIR = $data
+          $png = Join-Path $PWD 'smoke.png'
+          $p = Start-Process -FilePath target/release/void-rift.exe -ArgumentList '--screenshot', $png -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Error 'void-rift.exe no terminó en 120 s' }
+          if (-not (Test-Path $png)) { Write-Error 'smoke.png no se generó' }
+          $size = (Get-Item $png).Length
+          Write-Host "smoke.png: $size bytes"
+          if ($size -lt 10240) { Write-Error "smoke.png demasiado pequeño ($size bytes)" }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-windows
+          path: smoke.png
+          if-no-files-found: ignore

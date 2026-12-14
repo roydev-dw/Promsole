@@ -679,16 +679,24 @@ pub(crate) fn picker_prompt(
     // tape la primera letra del placeholder.
     let old_cursor = ui.visuals().text_cursor.stroke;
     ui.visuals_mut().text_cursor.stroke = egui::Stroke::NONE;
-    let resp = ui.put(
-        field,
-        egui::TextEdit::singleline(text)
-            .font(app.ui_font(0.0))
-            .text_color(th.foreground)
-            .frame(egui::Frame::NONE)
-            .align(Align2::LEFT_CENTER)
-            .desired_width(f32::INFINITY)
-            .id(id),
-    );
+    // Mismo layout que `ui.put`, pero conservando el `TextEditOutput` para saber
+    // dónde dibuja egui el texto una vez desplazado (texto más ancho que el campo).
+    let out = ui
+        .scope_builder(
+            egui::UiBuilder::new().max_rect(field).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+            |ui| {
+                egui::TextEdit::singleline(text)
+                    .font(app.ui_font(0.0))
+                    .text_color(th.foreground)
+                    .frame(egui::Frame::NONE)
+                    .align(Align2::LEFT_CENTER)
+                    .desired_width(f32::INFINITY)
+                    .id(id)
+                    .show(ui)
+            },
+        )
+        .inner;
+    let resp = out.response.response;
     ui.visuals_mut().text_cursor.stroke = old_cursor;
 
     let p = ui.painter();
@@ -702,11 +710,15 @@ pub(crate) fn picker_prompt(
     let caret_x = if text.is_empty() {
         text_x - widgets::FLOAT_PROMPT_ACCENT_W - widgets::FLOAT_PROMPT_HINT_GAP
     } else {
-        let cursor = egui::TextEdit::load_state(ui.ctx(), id)
-            .and_then(|s| s.cursor.char_range())
-            .map_or(usize::MAX, |r| r.primary.index.0);
-        let before: String = text.chars().take(cursor).collect();
-        text_x + p.layout_no_wrap(before, app.ui_font(0.0), th.foreground).size().x
+        // Sin cursor aún (primer cuadro), al final del texto.
+        let primary = out
+            .state
+            .cursor
+            .range(&out.galley)
+            .map_or_else(|| out.galley.end(), |r| r.primary);
+        // Posición real del cursor en pantalla, con el desplazamiento de egui.
+        (out.galley_pos.x - out.galley.rect.left() + out.galley.pos_from_cursor(primary).min.x)
+            .clamp(field.left(), field.right() - widgets::FLOAT_PROMPT_ACCENT_W)
     };
     p.rect_filled(
         Rect::from_min_size(
@@ -722,7 +734,11 @@ pub(crate) fn picker_prompt(
             Align2::LEFT_CENTER, hint, app.ui_font(0.0), th.muted(),
         );
     }
-    resp.request_focus();
+    // Sólo si no lo tiene: pedirlo cada cuadro reinicia el filtro de teclas del
+    // TextEdit y las flechas mueven el foco a otro widget.
+    if !resp.has_focus() {
+        resp.request_focus();
+    }
     resp
 }
 

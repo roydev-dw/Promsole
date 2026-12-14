@@ -11,6 +11,7 @@ use crate::icons;
 use crate::model::{SidebarSide, TAB_COLORS, Tab};
 use crate::theme::{self, Theme};
 use crate::widgets;
+use crate::services::StatusLine;
 use crate::workspaces::{self, Item};
 
 /// Alto de referencia de una tarjeta (los tests de arrastre y la fila de
@@ -39,6 +40,9 @@ const PATH_GAP: f32 = 8.0;
 /// tarjetas (CARD_PAD + 7 de centro del ícono - 3 de centro de la lupa) y el
 /// placeholder (SEARCH_TEXT_X = 18) sobre la columna de los títulos.
 const SEARCH_INDENT: f32 = CARD_PAD + 4.0;
+
+/// Texto de la caja de estado cuando Claude espera al usuario.
+const NEEDS_TEXT: &str = "Claude te necesita";
 
 /// Escala de fuente de ruta y comando respecto del título.
 const PATH_SCALE: f32 = 0.9;
@@ -80,6 +84,8 @@ fn parse_warnings(output: &crate::term::OutputBuffer) -> usize {
 /// Indicador derecho de la primera fila, por orden de prioridad.
 #[derive(Clone, Debug, PartialEq)]
 enum Indicator {
+    /// Claude espera al usuario (progreso en pausa): manda sobre todo lo demás.
+    NeedsYou,
     Warnings(usize),
     Failed(i32),
     ActiveDot,
@@ -89,13 +95,16 @@ enum Indicator {
 }
 
 fn pick_indicator(
+    needs: bool,
     warnings: usize,
     failed: Option<i32>,
     active: bool,
     running: bool,
     finish: Option<crate::notify::FinishMark>,
 ) -> Indicator {
-    if warnings > 0 {
+    if needs {
+        Indicator::NeedsYou
+    } else if warnings > 0 {
         Indicator::Warnings(warnings)
     } else if let Some(code) = failed {
         Indicator::Failed(code)
@@ -118,15 +127,23 @@ enum Bar {
     Indeterminate,
 }
 
-/// `None` si no hay comando en curso; sin porcentaje, indeterminada.
-fn bar_for(running: bool, progress: Option<crate::term::Progress>) -> Option<Bar> {
+/// Tiempo sin salida tras el cual un comando sin progreso informado deja de
+/// verse «trabajando» (un servidor quieto, o Claude esperando tu mensaje).
+const ACTIVITY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `None` si no hay comando en curso. El progreso informado (OSC 9;4) manda;
+/// sin él, barra indeterminada solo mientras el comando saca salida.
+fn bar_for(running: bool, progress: Option<crate::term::Progress>, active: bool) -> Option<Bar> {
     if !running {
         return None;
     }
-    Some(match progress.and_then(|p| p.percent().map(|pc| (pc, p))) {
-        Some((pc, p)) => Bar::Percent(pc, p),
-        None => Bar::Indeterminate,
-    })
+    match progress {
+        Some(p) => Some(match p.percent() {
+            Some(pc) => Bar::Percent(pc, p),
+            None => Bar::Indeterminate,
+        }),
+        None => active.then_some(Bar::Indeterminate),
+    }
 }
 
 /// Rango (x0, x1) del segmento deslizante de la barra indeterminada: mide el
@@ -200,6 +217,22 @@ fn move_tab(app: &mut App, from: usize, to: usize) {
     app.mark_dirty();
 }
 
+/// Línea de servidor de la tarjeta: puerto ocupado (error) o enlace local.
+#[derive(Clone, Debug, PartialEq)]
+enum Info {
+    Busy(String),
+    Link(crate::services::ServerUrl),
+}
+
+/// El puerto ocupado manda sobre la URL (si hay URL, ya se limpió el aviso).
+fn pick_info(busy: Option<Option<u16>>, url: Option<crate::services::ServerUrl>) -> Option<Info> {
+    match (busy, url) {
+        (Some(port), _) => Some(Info::Busy(crate::services::busy_label(port))),
+        (None, Some(u)) => Some(Info::Link(u)),
+        (None, None) => None,
+    }
+}
+
 struct Row {
     /// Identidad de la tarjeta: primera pestaña del item (para el arrastre).
     id: u64,
@@ -223,6 +256,17 @@ struct Row {
     /// Código de salida del último bloque si falló.
     failed: Option<i32>,
     bar: Option<Bar>,
+    /// Claude espera al usuario en alguna pestaña del item.
+    needs: bool,
+    /// Resumen de servicios (sólo workspaces); `true` = color de error.
+    services: Vec<(String, bool)>,
+    /// Primera pestaña con fallo y los nombres de todas las que fallaron.
+    failed_first: Option<u64>,
+    failed_names: Vec<String>,
+    /// Cuántas pestañas arrancaría «Levantar todo» y cuántas detendría «Detener todo».
+    start_n: usize,
+    stop_m: usize,
+    info: Option<Info>,
 }
 
 /// Convierte los items puros en filas con la información que pinta la tarjeta.
@@ -295,7 +339,27 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
                 faked.set(true);
             }
             let failed = last_block.and_then(|(_, b)| b.failed().then(|| b.exit_code.unwrap_or(1)));
-            let bar = pane.and_then(|p| bar_for(p.is_running(), p.running.as_ref().and_then(|b| b.progress)));
+            let needs = item.tab_ids.iter().filter_map(|id| app.tabs.iter().find(|t| t.id == *id)).any(|t| app.tab_needs_you(t));
+            // Pausa = «te necesita»: barra ámbar fija, sin animación.
+            let bar = if needs {
+                Some(Bar::Percent(100, crate::term::Progress::Paused(100)))
+            } else {
+                pane.and_then(|p| {
+                    let b = p.running.as_ref();
+                    let active = b.and_then(|b| b.last_output).is_some_and(|t| t.elapsed() < ACTIVITY_WINDOW);
+                    bar_for(p.is_running(), b.and_then(|b| b.progress), active)
+                })
+            };
+            let states = item.workspace.map(|wi| app.workspace_tab_states(wi)).unwrap_or_default();
+            let services = crate::services::summary_of(&states);
+            let failed_ids: Vec<u64> = states.iter().filter(|(_, s)| s.failed).map(|(id, _)| *id).collect();
+            let failed_names: Vec<String> = failed_ids
+                .iter()
+                .filter_map(|id| app.tabs.iter().find(|t| t.id == *id))
+                .map(|t| app.tab_title(t))
+                .collect();
+            let (start_n, stop_m) = (crate::services::tabs_to_start(&states).len(), crate::services::tabs_to_stop(&states).len());
+            let info = pane.and_then(|p| pick_info(p.server.busy, p.server.url.clone()));
             Some((
                 i,
                 Row {
@@ -315,6 +379,13 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
                     warnings,
                     failed,
                     bar,
+                    needs,
+                    services,
+                    failed_first: failed_ids.first().copied(),
+                    failed_names,
+                    start_n,
+                    stop_m,
+                    info,
                 },
             ))
         })
@@ -634,20 +705,38 @@ fn paint_branch(p: &egui::Painter, font: FontId, color: Color32, text: &str, x: 
 }
 
 /// Alto de la tarjeta según su contenido: título + ruta (más la rama si va en
-/// su propia línea), la caja del último comando (sólo la activa) y la barra de
-/// progreso (sólo en curso).
-fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>, bar: bool) -> f32 {
+/// su propia línea), la caja de estado (último comando, resumen o «te
+/// necesita»), la línea de servidor y la barra de progreso (sólo en curso).
+fn card_height(title_h: f32, path_h: f32, branch_line: bool, cmd_h: Option<f32>, info: bool, bar: bool) -> f32 {
     2.0 * CARD_PAD
         + title_h
         + LINE_GAP
         + path_h
         + if branch_line { LINE_GAP + path_h } else { 0.0 }
         + cmd_h.map(|h| BLOCK_GAP + h + 2.0 * CMD_PAD).unwrap_or(0.0)
+        + if info { info_gap(cmd_h.is_some()) + path_h } else { 0.0 }
         + if bar { BLOCK_GAP + PROGRESS_H } else { 0.0 }
 }
 
-/// Pinta una tarjeta de pestaña/workspace. Devuelve el fondo usado, el
-/// rectángulo de la × y el centro vertical de la primera fila.
+/// Aire antes de la línea de servidor: más si va bajo la caja de estado.
+fn info_gap(after_box: bool) -> f32 {
+    if after_box { BLOCK_GAP } else { LINE_GAP }
+}
+
+/// Zonas interactivas que `paint_card` deja al llamador.
+struct CardHits {
+    fill: Color32,
+    close: Rect,
+    /// Botón ▶ «Levantar todo» (sólo workspaces con algo que levantar, en hover).
+    play: Option<Rect>,
+    /// Caja del resumen cuando hay fallos: un clic activa la primera pestaña fallida.
+    status: Option<Rect>,
+    /// Enlace `localhost:PUERTO`.
+    link: Option<Rect>,
+}
+
+/// Pinta una tarjeta de pestaña/workspace y devuelve el fondo usado y las
+/// zonas interactivas.
 #[allow(clippy::too_many_arguments)]
 fn paint_card(
     ui: &mut egui::Ui,
@@ -657,9 +746,9 @@ fn paint_card(
     active: bool,
     hovered: bool,
     in_center: bool,
-    show_cmd: bool,
+    line: Option<StatusLine>,
     f: &CardFonts,
-) -> (Color32, Rect, f32) {
+) -> CardHits {
     let p = ui.painter().clone();
     let (fill, edge, edge_w) = card_colors(th, row.color, active, hovered);
     p.rect_filled(rect, CARD_RADIUS, fill);
@@ -685,7 +774,7 @@ fn paint_card(
     let text_x = l + TITLE_INDENT;
 
     // Indicador derecho (prioridad: avisos, falla, activa, en curso, fin).
-    let ind = pick_indicator(row.warnings, row.failed, active, row.running, row.finish_mark);
+    let ind = pick_indicator(row.needs, row.warnings, row.failed, active, row.running, row.finish_mark);
     let ind_label: Option<(String, Color32)> = match &ind {
         Indicator::Warnings(n) => Some((format!("▲ {}", warnings_label(*n)), th.warning())),
         Indicator::Failed(c) => Some((format!("salida {c}"), th.error())),
@@ -704,6 +793,7 @@ fn paint_card(
 
     let ind_slot = match (&ind, &ind_label) {
         (_, Some((t, c))) => p.layout_no_wrap(t.clone(), f.path.clone(), *c).size().x,
+        (Indicator::NeedsYou, _) => r - dot_x + 3.5,
         (Indicator::ActiveDot, _) => r - dot_x + STATE_DOT_R,
         (Indicator::RunningDot, _) => r - dot_x + 3.0,
         (Indicator::FinishDot(_), _) => r - dot_x + 3.5,
@@ -716,6 +806,10 @@ fn paint_card(
                 p.text(pos2(right_edge, cy), Align2::RIGHT_CENTER, t, f.path.clone(), c);
                 right_edge -= ind_slot + 8.0;
             }
+        }
+        Indicator::NeedsYou => {
+            p.circle_filled(pos2(dot_x, cy), 3.5, th.warning());
+            right_edge = r - (ind_slot + 8.0);
         }
         Indicator::ActiveDot => {
             p.circle_filled(pos2(dot_x, cy), STATE_DOT_R, th.success());
@@ -732,8 +826,21 @@ fn paint_card(
         Indicator::None => {}
     }
 
+    // Workspace con algo que levantar: en hover, el ▶ ocupa el lugar del contador.
+    let play = (is_ws && hovered && row.start_n > 0).then(|| {
+        let right = right_edge.min(close.left() - 2.0);
+        Rect::from_center_size(pos2(right - widgets::CLOSE_SIZE / 2.0, cy), vec2(widgets::CLOSE_SIZE, widgets::CLOSE_SIZE))
+    });
+    if let Some(pr) = play {
+        let over = ui.rect_contains_pointer(pr);
+        if over {
+            p.rect_filled(pr, icons::BTN_RADIUS, theme::mix(th.surface(), th.foreground, 0.12));
+        }
+        icons::play(&p, pr, if over { th.foreground } else { th.muted() });
+        right_edge = pr.left() - 4.0;
+    }
     // Workspace: contador de pestañas a la izquierda del indicador.
-    if is_ws {
+    if is_ws && play.is_none() {
         let badge = if row.tab_ids.len() == 1 { "1 pestaña".to_string() } else { format!("{} pestañas", row.tab_ids.len()) };
         let bw = p.layout_no_wrap(badge.clone(), f.path.clone(), th.muted()).size().x;
         p.text(pos2(right_edge, cy), Align2::RIGHT_CENTER, badge, f.path.clone(), th.muted());
@@ -780,22 +887,71 @@ fn paint_card(
         y += f.path_h;
     }
 
-    // ------------------------------------------- fila 3a: último comando
-    if show_cmd {
-        if let Some(cmd) = &row.last_cmd {
-            y += BLOCK_GAP;
-            let sunk = if th.dark { theme::mix(fill, th.background, 0.55) } else { theme::mix(fill, th.foreground, 0.07) };
-            let bx = Rect::from_min_size(pos2(text_x, y), vec2(r - text_x, f.cmd_h + 2.0 * CMD_PAD));
-            p.rect_filled(bx, CMD_RADIUS, sunk);
-            let prompt = "❯ ";
-            let pw = p.layout_no_wrap(prompt.into(), f.cmd.clone(), th.faint()).size().x;
-            let cy3 = bx.center().y;
-            p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, prompt, f.cmd.clone(), th.faint());
-            let cc = theme::mix(sunk, th.foreground, 0.75);
-            let t = truncate_right(&p, cmd, f.cmd.clone(), cc, (bx.width() - 2.0 * CMD_PAD - pw).max(20.0));
-            p.text(pos2(bx.left() + CMD_PAD + pw, cy3), Align2::LEFT_CENTER, t, f.cmd.clone(), cc);
-            y = bx.bottom();
+    // ------------------------------------------- fila 3a: caja de estado
+    // Último comando, resumen de servicios del workspace o «te necesita».
+    let mut status_rect = None;
+    if let Some(kind) = line {
+        y += BLOCK_GAP;
+        let sunk = if th.dark { theme::mix(fill, th.background, 0.55) } else { theme::mix(fill, th.foreground, 0.07) };
+        let bx = Rect::from_min_size(pos2(text_x, y), vec2(r - text_x, f.cmd_h + 2.0 * CMD_PAD));
+        p.rect_filled(bx, CMD_RADIUS, sunk);
+        let cy3 = bx.center().y;
+        let inner = (bx.width() - 2.0 * CMD_PAD).max(20.0);
+        let cc = theme::mix(sunk, th.foreground, 0.75);
+        match kind {
+            StatusLine::Needs => {
+                let amber = th.warning();
+                let t = truncate_right(&p, NEEDS_TEXT, f.cmd.clone(), amber, inner);
+                p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, t, f.cmd.clone(), amber);
+            }
+            StatusLine::Services => {
+                let clip = p.with_clip_rect(bx.shrink2(vec2(CMD_PAD, 0.0)));
+                let mut x = bx.left() + CMD_PAD;
+                for (i, (text, bad)) in row.services.iter().enumerate() {
+                    if i > 0 {
+                        x += clip.text(pos2(x, cy3), Align2::LEFT_CENTER, " · ", f.cmd.clone(), th.faint()).width();
+                    }
+                    let color = if *bad { th.error() } else { cc };
+                    x += clip.text(pos2(x, cy3), Align2::LEFT_CENTER, text, f.cmd.clone(), color).width();
+                }
+                if row.failed_first.is_some() {
+                    status_rect = Some(bx);
+                }
+            }
+            StatusLine::LastCommand => {
+                if let Some(cmd) = &row.last_cmd {
+                    let prompt = "❯ ";
+                    let pw = p.layout_no_wrap(prompt.into(), f.cmd.clone(), th.faint()).size().x;
+                    p.text(pos2(bx.left() + CMD_PAD, cy3), Align2::LEFT_CENTER, prompt, f.cmd.clone(), th.faint());
+                    let t = truncate_right(&p, cmd, f.cmd.clone(), cc, (inner - pw).max(20.0));
+                    p.text(pos2(bx.left() + CMD_PAD + pw, cy3), Align2::LEFT_CENTER, t, f.cmd.clone(), cc);
+                }
+            }
         }
+        y = bx.bottom();
+    }
+
+    // ------------------------------------------- fila 3c: servidor / puerto
+    let mut link_rect = None;
+    if let Some(info) = &row.info {
+        y += info_gap(line.is_some());
+        let yi = y + f.path_h * 0.5;
+        let max = (r - text_x).max(20.0);
+        match info {
+            Info::Busy(text) => {
+                let t = truncate_right(&p, text, f.path.clone(), th.error(), max);
+                p.text(pos2(text_x, yi), Align2::LEFT_CENTER, t, f.path.clone(), th.error());
+            }
+            Info::Link(u) => {
+                let t = truncate_right(&p, &u.label(), f.path.clone(), th.accent, max);
+                let rc = p.text(pos2(text_x, yi), Align2::LEFT_CENTER, t, f.path.clone(), th.accent);
+                if ui.rect_contains_pointer(rc) {
+                    p.hline(rc.x_range(), rc.bottom() - 1.0, Stroke::new(1.0, th.accent));
+                }
+                link_rect = Some(rc);
+            }
+        }
+        y += f.path_h;
     }
 
     // --------------------------------------------- fila 3b: barra de progreso
@@ -808,7 +964,7 @@ fn paint_card(
         }
     }
 
-    (fill, close, y1)
+    CardHits { fill, close, play, status: status_rect, link: link_rect }
 }
 
 /// Panel lateral (izquierdo o derecho según `Settings::sidebar_side`). Llamar desde `App::ui` cuando `sidebar_visible` es true.
@@ -936,6 +1092,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
             let mut ungroup_ws: Option<usize> = None;
             let mut rename_tab: Option<u64> = None;
             let mut rename_ws: Option<usize> = None;
+            let mut start_cmd_tab: Option<u64> = None;
+            let mut start_ws: Option<usize> = None;
+            let mut stop_ws: Option<usize> = None;
             let mut set_tab_color: Option<(u64, Option<usize>)> = None;
             let mut set_ws_color: Option<(usize, Option<usize>)> = None;
             let mut menu_action: Option<(u64, Action)> = None;
@@ -962,7 +1121,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     let cmd_font = path_font.clone();
                     let line_h = |f: &FontId| ui.painter().layout_no_wrap("Hg".into(), f.clone(), Color32::WHITE).size().y;
                     let (title_h, path_h, cmd_h) = (line_h(&title_font), line_h(&path_font), line_h(&path_font));
-                    let show_cmd = active && row.last_cmd.is_some();
+                    let line = crate::services::status_line(row.needs, !row.services.is_empty(), active, row.last_cmd.is_some());
                     let plan = {
                         let painter = ui.painter();
                         let medir = |s: &str| painter.layout_no_wrap(s.to_string(), path_font.clone(), Color32::WHITE).size().x;
@@ -971,7 +1130,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         let disponible = ui.available_width() - 2.0 * CARD_PAD - TITLE_INDENT;
                         plan_path_row(&medir, &row.path, ancho_rama, ancho_cambios, disponible)
                     };
-                    let card_h = card_height(title_h, path_h, plan.branch_line, show_cmd.then_some(cmd_h), row.bar.is_some());
+                    let card_h = card_height(title_h, path_h, plan.branch_line, line.map(|_| cmd_h), row.info.is_some(), row.bar.is_some());
                     let slot = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover()).0;
                     // La tarjeta ocupa todo el ancho del panel (8px de margen).
                     let rect = slot;
@@ -1013,8 +1172,32 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         cmd_h,
                         plan,
                     };
-                    let (fill, close_rect, _title_y) =
-                        paint_card(ui, &th, row, rect, active, hovered, in_center, show_cmd, &fonts);
+                    let hits = paint_card(ui, &th, row, rect, active, hovered, in_center, line, &fonts);
+                    let (fill, close_rect) = (hits.fill, hits.close);
+                    let mut swallowed = false;
+                    if let Some(pr) = hits.play {
+                        let presp = ui.interact(pr, id.with("play"), Sense::click()).tip(format!("Levantar todo ({})", row.start_n));
+                        if presp.clicked() {
+                            start_ws = row.workspace;
+                        }
+                        swallowed |= presp.hovered();
+                    }
+                    if let Some(sr) = hits.status {
+                        let tip = format!("Fallaron: {}", row.failed_names.join(", "));
+                        let sresp = ui.interact(sr, id.with("svc"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip);
+                        if sresp.clicked() {
+                            clicked = row.failed_first;
+                        }
+                        swallowed |= sresp.hovered();
+                    }
+                    if let (Some(lr), Some(Info::Link(u))) = (hits.link, &row.info) {
+                        let lresp = ui.interact(lr, id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).tip(format!("Abrir {}", u.url));
+                        if lresp.clicked() {
+                            let cwd = app.panes.get(&app.tabs.iter().find(|t| t.id == row.active_id).map_or(0, |t| t.focused)).map(|p| p.cwd.clone()).unwrap_or_default();
+                            crate::links::open_link(&crate::links::LinkTarget::Url(u.url.clone()), &cwd, &app.settings.editor_command);
+                        }
+                        swallowed |= lresp.hovered();
+                    }
                     // Registrar siempre el botón: si sólo se registrara en
                     // hover, el primer clic se pierde al cambiar el foco.
                     let cresp = ui.interact(close_rect, id.with("close"), Sense::click());
@@ -1032,7 +1215,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         } else {
                             close_tab = Some(row.active_id);
                         }
-                    } else if resp.clicked() {
+                    } else if resp.clicked() && !swallowed {
                         clicked = Some(row.active_id);
                     }
                     if resp.double_clicked() {
@@ -1047,6 +1230,18 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         if let Some(wi) = row.workspace {
                             if ui.button("Renombrar workspace").clicked() {
                                 rename_ws = Some(wi);
+                                ui.close();
+                            }
+                            if row.start_n > 0 && ui.button(format!("Levantar todo ({})", row.start_n)).clicked() {
+                                start_ws = Some(wi);
+                                ui.close();
+                            }
+                            if row.stop_m > 0 && ui.button(format!("Detener todo ({})", row.stop_m)).clicked() {
+                                stop_ws = Some(wi);
+                                ui.close();
+                            }
+                            if ui.button("Comando de inicio de la pestaña activa…").clicked() {
+                                start_cmd_tab = Some(row.active_id);
                                 ui.close();
                             }
                             if let Some(c) = color_menu(ui, app, &th, row.color) {
@@ -1065,6 +1260,10 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                         } else {
                             if ui.button("Renombrar pestaña").clicked() {
                                 rename_tab = Some(row.active_id);
+                                ui.close();
+                            }
+                            if ui.button("Comando de inicio…").clicked() {
+                                start_cmd_tab = Some(row.active_id);
                                 ui.close();
                             }
                             if let Some(c) = color_menu(ui, app, &th, row.color) {
@@ -1226,6 +1425,18 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                     app.overlay = Overlay::RenameWorkspace { index: wi, text };
                 }
             }
+            if let Some(id) = start_cmd_tab {
+                if let Some(i) = app.tab_index(id) {
+                    let text = app.start_command_prefill(i);
+                    app.overlay = Overlay::StartCommand { index: i, text };
+                }
+            }
+            if let Some(wi) = start_ws {
+                app.start_workspace(wi);
+            }
+            if let Some(wi) = stop_ws {
+                app.stop_workspace(wi);
+            }
             if let Some(wi) = ungroup_ws {
                 app.ungroup_workspace(wi);
             }
@@ -1299,21 +1510,36 @@ mod tests {
     fn indicador_respeta_la_prioridad() {
         use crate::notify::FinishMark;
         let m = Some(FinishMark::Succeeded);
-        assert_eq!(pick_indicator(2, Some(1), true, true, m), Indicator::Warnings(2));
-        assert_eq!(pick_indicator(0, Some(3), true, true, m), Indicator::Failed(3));
-        assert_eq!(pick_indicator(0, None, true, true, m), Indicator::ActiveDot);
-        assert_eq!(pick_indicator(0, None, false, true, m), Indicator::RunningDot);
-        assert_eq!(pick_indicator(0, None, false, false, m), Indicator::FinishDot(FinishMark::Succeeded));
-        assert_eq!(pick_indicator(0, None, false, false, None), Indicator::None);
+        // «Te necesita» manda sobre avisos, falla y todo lo demás.
+        assert_eq!(pick_indicator(true, 2, Some(1), true, true, m), Indicator::NeedsYou);
+        assert_eq!(pick_indicator(true, 0, None, false, false, None), Indicator::NeedsYou);
+        assert_eq!(pick_indicator(false, 2, Some(1), true, true, m), Indicator::Warnings(2));
+        assert_eq!(pick_indicator(false, 0, Some(3), true, true, m), Indicator::Failed(3));
+        assert_eq!(pick_indicator(false, 0, None, true, true, m), Indicator::ActiveDot);
+        assert_eq!(pick_indicator(false, 0, None, false, true, m), Indicator::RunningDot);
+        assert_eq!(pick_indicator(false, 0, None, false, false, m), Indicator::FinishDot(FinishMark::Succeeded));
+        assert_eq!(pick_indicator(false, 0, None, false, false, None), Indicator::None);
+    }
+
+    #[test]
+    fn la_linea_de_servidor_prioriza_el_puerto_ocupado() {
+        let url = crate::services::ServerUrl { port: 3000, url: "http://localhost:3000".into() };
+        assert_eq!(pick_info(Some(Some(3000)), Some(url.clone())), Some(Info::Busy("Puerto 3000 ocupado".into())));
+        assert_eq!(pick_info(Some(None), None), Some(Info::Busy("Puerto ocupado".into())));
+        assert_eq!(pick_info(None, Some(url.clone())), Some(Info::Link(url)));
+        assert_eq!(pick_info(None, None), None);
     }
 
     #[test]
     fn barra_de_progreso_solo_en_curso() {
         use crate::term::Progress;
-        assert_eq!(bar_for(false, Some(Progress::Normal(50))), None);
-        assert_eq!(bar_for(true, None), Some(Bar::Indeterminate));
-        assert_eq!(bar_for(true, Some(Progress::Indeterminate)), Some(Bar::Indeterminate));
-        assert_eq!(bar_for(true, Some(Progress::Normal(60))), Some(Bar::Percent(60, Progress::Normal(60))));
+        assert_eq!(bar_for(false, Some(Progress::Normal(50)), true), None);
+        assert_eq!(bar_for(true, None, true), Some(Bar::Indeterminate));
+        assert_eq!(bar_for(true, Some(Progress::Indeterminate), false), Some(Bar::Indeterminate));
+        assert_eq!(bar_for(true, Some(Progress::Normal(60)), false), Some(Bar::Percent(60, Progress::Normal(60))));
+        // Sin progreso informado y sin salida reciente (servidor quieto,
+        // Claude esperando tu mensaje): sin barra.
+        assert_eq!(bar_for(true, None, false), None);
     }
 
     #[test]
@@ -1331,11 +1557,17 @@ mod tests {
 
     #[test]
     fn alto_de_tarjeta_crece_con_el_contenido() {
-        let base = card_height(14.0, 12.0, false, None, false);
+        let base = card_height(14.0, 12.0, false, None, false, false);
         assert_eq!(base, 2.0 * CARD_PAD + 14.0 + LINE_GAP + 12.0);
-        assert!(card_height(14.0, 12.0, false, Some(11.0), false) > base);
-        assert_eq!(card_height(14.0, 12.0, false, None, true), base + BLOCK_GAP + PROGRESS_H);
-        assert_eq!(card_height(14.0, 12.0, true, None, false), base + LINE_GAP + 12.0);
+        assert!(card_height(14.0, 12.0, false, Some(11.0), false, false) > base);
+        assert_eq!(card_height(14.0, 12.0, false, None, false, true), base + BLOCK_GAP + PROGRESS_H);
+        assert_eq!(card_height(14.0, 12.0, true, None, false, false), base + LINE_GAP + 12.0);
+        // La línea de servidor suma su alto y más aire si va bajo la caja de estado.
+        assert_eq!(card_height(14.0, 12.0, false, None, true, false), base + LINE_GAP + 12.0);
+        assert_eq!(
+            card_height(14.0, 12.0, false, Some(11.0), true, false),
+            card_height(14.0, 12.0, false, Some(11.0), false, false) + BLOCK_GAP + 12.0
+        );
     }
 
     #[test]
