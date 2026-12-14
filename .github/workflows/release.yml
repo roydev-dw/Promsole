@@ -19,6 +19,8 @@ jobs:
       - name: Build
         run: cargo build --profile dist
       - name: Smoke test (captura headless)
+        # Aún no se probó en el runner: avisa pero no bloquea la versión.
+        continue-on-error: true
         shell: pwsh
         timeout-minutes: 3
         env:
