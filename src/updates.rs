@@ -385,6 +385,12 @@ pub struct State {
     /// `--auto-restart-test`: reinicia solo al detectar la versión nueva.
     pub auto_restart: bool,
     last_disk_check: Option<Instant>,
+    /// Aviso (ver `notice_key`) y si sale el flotante: solo si llegó con Void
+    /// como ventana activa; si no, queda solo en la campanita.
+    toast_decision: Option<(String, bool)>,
+    /// Aviso que ya se vio (en la campanita o en el flotante): el punto de
+    /// la campanita deja de rebotar.
+    pub notice_seen: Option<String>,
 }
 
 fn now_secs() -> i64 {
@@ -416,6 +422,8 @@ impl State {
             fake_restart: false,
             auto_restart: false,
             last_disk_check: None,
+            toast_decision: None,
+            notice_seen: None,
         }
     }
 
@@ -477,6 +485,16 @@ impl State {
     /// Versión nueva conocida, aunque el aviso se haya descartado.
     pub fn pending(&self) -> Option<&Release> {
         self.available.as_ref().filter(|r| is_newer(&r.version, CURRENT))
+    }
+
+    /// Identifica el aviso actual: «instalada» y «disponible» de la misma
+    /// versión son avisos distintos.
+    pub fn notice_key(&self) -> Option<String> {
+        match (&self.restart_pending, self.pending()) {
+            (Some(v), _) => Some(format!("instalada {v}")),
+            (None, Some(r)) => Some(format!("disponible {}", r.version)),
+            (None, None) => None,
+        }
     }
 
     /// Hay una consulta en curso.
@@ -594,6 +612,19 @@ impl State {
 
 // ------------------------------------------------------------ aviso
 
+/// Cuadros de gracia al abrir: macOS avisa del foco de la ventana un poco
+/// después del primer cuadro.
+pub const FOCUS_GRACE_FRAMES: u32 = 30;
+
+/// Decide una sola vez por aviso si sale el flotante: sí cuando llega con la
+/// ventana activa; si llegó sin foco, ese aviso se ve solo en la campanita.
+fn toast_decision(prev: Option<&(String, bool)>, key: &str, focused: bool) -> (String, bool) {
+    match prev {
+        Some((k, show)) if k == key => (k.clone(), *show),
+        _ => (key.to_string(), focused),
+    }
+}
+
 enum Click {
     Restart,
     Update,
@@ -644,6 +675,20 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
         (None, Some(r)) => r,
         (None, None) => return,
     };
+    if app.frames < FOCUS_GRACE_FRAMES {
+        return;
+    }
+    let Some(key) = app.updates.notice_key() else { return };
+    // Las capturas (`offline`) no tienen foco: cuentan como ventana activa.
+    let focused = app.updates.offline || ctx.input(|i| i.focused);
+    let decision = toast_decision(app.updates.toast_decision.as_ref(), &key, focused);
+    let show = decision.1;
+    app.updates.toast_decision = Some(decision);
+    // Con la campanita abierta el aviso ya está ahí: no se repite abajo.
+    if !show || app.bell_open {
+        return;
+    }
+    app.updates.notice_seen = Some(key);
     let can_restart = app.updates.can_restart();
     let started = app.updates.update_started;
     let th = app.theme.clone();
@@ -762,6 +807,22 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
 
 // ------------------------------------------------ popup de la campanita
 
+/// Rebote del punto de la campanita: dos saltos (el segundo más bajo) cada
+/// `BOUNCE_EVERY` segundos. Devuelve la altura en px y cuándo repintar.
+const BOUNCE_EVERY: f64 = 4.0;
+const BOUNCE_HOPS: [(f64, f64, f32); 2] = [(0.0, 0.45, 4.0), (0.45, 0.75, 1.5)];
+
+pub fn bell_bounce(t: f64) -> (f32, Duration) {
+    let phase = t.rem_euclid(BOUNCE_EVERY);
+    for (start, end, height) in BOUNCE_HOPS {
+        if (start..end).contains(&phase) {
+            let s = (phase - start) / (end - start);
+            return (height * (std::f64::consts::PI * s).sin() as f32, Duration::ZERO);
+        }
+    }
+    (0.0, Duration::from_secs_f64(BOUNCE_EVERY - phase))
+}
+
 /// «Última revisión: hace N min/h/d», o «Aún no se ha revisado». Función pura.
 pub fn last_check_text(now: i64, last: i64) -> String {
     if last <= 0 {
@@ -780,23 +841,6 @@ pub fn last_check_text(now: i64, last: i64) -> String {
     format!("Última revisión: hace {ago}")
 }
 
-/// Novedades sin markdown crudo: quita `#`, `*`, `-`, `>` iniciales y los
-/// `**` / `` ` `` en línea; descarta líneas vacías y corta en `max` líneas.
-pub fn clean_notes(body: &str, max: usize) -> Vec<String> {
-    body.lines()
-        .map(|l| {
-            l.trim()
-                .trim_start_matches(['#', '*', '-', '>', ' '])
-                .replace("**", "")
-                .replace('`', "")
-                .trim()
-                .to_string()
-        })
-        .filter(|l| !l.is_empty())
-        .take(max)
-        .collect()
-}
-
 enum BellClick {
     Restart,
     Update,
@@ -811,6 +855,7 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let Some(anchor) = app.bell_anchor else { return };
+    app.updates.notice_seen = app.updates.notice_key();
     let th = app.theme.clone();
     const W: f32 = 300.0;
     const PAD: f32 = 16.0;
@@ -849,10 +894,6 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
                 add("Cuando termine, cierra y vuelve a abrir Void", &sub_font, th.muted(), 4.0);
             } else {
                 add(&format!("Tienes la versión {CURRENT}"), &sub_font, th.muted(), 4.0);
-            }
-            let notes = clean_notes(&rel.notes, 4);
-            if !notes.is_empty() {
-                add(&notes.join("\n"), &sub_font, th.foreground, 10.0);
             }
             if !started {
                 buttons.push(("Actualizar".into(), true, "bell_go", BellClick::Update));
@@ -966,6 +1007,35 @@ pub fn bell_popup(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn el_flotante_sale_solo_si_el_aviso_llego_con_foco() {
+        use super::toast_decision;
+        // Llega con la ventana activa: sale, y sigue saliendo aunque se pierda el foco.
+        let d = toast_decision(None, "disponible 0.3.0", true);
+        assert_eq!(d, ("disponible 0.3.0".to_string(), true));
+        assert_eq!(toast_decision(Some(&d), "disponible 0.3.0", false).1, true);
+        // Llega sin foco: queda solo en la campanita, aunque luego vuelva el foco.
+        let d = toast_decision(None, "disponible 0.3.0", false);
+        assert_eq!(toast_decision(Some(&d), "disponible 0.3.0", true).1, false);
+        // Un aviso nuevo (ya instalada) se decide de nuevo.
+        assert_eq!(toast_decision(Some(&d), "instalada 0.3.0", true).1, true);
+    }
+
+    #[test]
+    fn el_punto_rebota_y_descansa() {
+        use super::bell_bounce;
+        use std::time::Duration;
+        let (h, next) = bell_bounce(0.225);
+        assert!((h - 4.0).abs() < 1e-3 && next == Duration::ZERO);
+        let (h2, _) = bell_bounce(0.6);
+        assert!(h2 > 0.0 && h2 <= 1.5);
+        let (rest, next) = bell_bounce(2.0);
+        assert_eq!(rest, 0.0);
+        assert!((next.as_secs_f64() - 2.0).abs() < 1e-6);
+        // Periódico.
+        assert_eq!(bell_bounce(4.225).0, bell_bounce(0.225).0);
+    }
+
     use super::*;
 
     #[test]
@@ -983,16 +1053,6 @@ mod tests {
         assert_eq!(last_check_text(1000 + 3 * 3600 + 10, 1000), "Última revisión: hace 3 h");
         assert_eq!(last_check_text(1000 + 2 * 86400, 1000), "Última revisión: hace 2 d");
         assert_eq!(last_check_text(500, 1000), "Última revisión: hace menos de 1 min");
-    }
-
-    #[test]
-    fn limpia_markdown_de_novedades() {
-        let body = "## Novedades\n\n- **Uno** con `código`\n* Dos\n> Tres\n---\nCuatro\nCinco";
-        assert_eq!(
-            clean_notes(body, 4),
-            vec!["Novedades", "Uno con código", "Dos", "Tres"]
-        );
-        assert!(clean_notes("\n \n", 4).is_empty());
     }
 
     #[test]

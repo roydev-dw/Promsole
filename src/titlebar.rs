@@ -141,8 +141,18 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
         "Novedades y actualizaciones",
         icons::bell,
     );
-    if app.updates.pending().is_some() || app.updates.restart_pending.is_some() {
-        let dot = bell.center() + vec2(5.5, -5.5);
+    if let Some(key) = app.updates.notice_key() {
+        // Rebota hasta que el aviso se ve (campanita o flotante).
+        let settled = app.frames >= crate::updates::FOCUS_GRACE_FRAMES;
+        let hop = if !settled || app.bell_open || app.updates.notice_seen.as_ref() == Some(&key) {
+            0.0
+        } else {
+            let t = ui.input(|i| i.time);
+            let (hop, next) = crate::updates::bell_bounce(t);
+            ui.ctx().request_repaint_after(next);
+            hop
+        };
+        let dot = bell.center() + vec2(5.5, -5.5 - hop);
         p.circle_filled(dot, 5.0, th.surface());
         p.circle_filled(dot, 3.5, th.accent);
     }

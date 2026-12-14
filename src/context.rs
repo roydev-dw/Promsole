@@ -359,15 +359,6 @@ pub fn nav_enter(dir: &Path, name: &str) -> PathBuf {
     dir.join(name)
 }
 
-/// Memoria del último clic para que un doble clic siga funcionando aunque la
-/// primera pulsación ya haya cambiado de carpeta y la lista se haya movido.
-#[derive(Clone, Debug)]
-struct DirClickMemo {
-    path: PathBuf,
-    pos: Pos2,
-    at: Instant,
-}
-
 /// Acción que debe ejecutar el selector tras una tecla o un clic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DirNav {
@@ -404,6 +395,16 @@ pub fn dir_enter_action(browse_dir: &Path, entries: &[DirEntry], sel: usize, go:
             Some(e) => DirNav::Pick(e.path.clone()),
             None => DirNav::Go(browse_dir.to_path_buf()),
         },
+    }
+}
+
+/// Clic sobre una fila: «Ir a esta carpeta» actúa con un clic; el resto sólo
+/// se selecciona, y con doble clic hace lo mismo que →.
+pub fn dir_click_action(browse_dir: &Path, entries: &[DirEntry], index: usize, double: bool) -> Option<DirNav> {
+    match dir_row_at(index, entries) {
+        Some(DirRow::GoHere) => Some(DirNav::Go(browse_dir.to_path_buf())),
+        _ if double => Some(dir_enter_action(browse_dir, entries, index, false)),
+        _ => None,
     }
 }
 
@@ -696,13 +697,16 @@ pub(crate) fn picker_prompt(
     icons::search(p, icon, th.muted());
 
     // Vacío: el caret va justo a la izquierda del placeholder, que arranca en
-    // la misma x que el texto escrito y el de las filas.
+    // la misma x que el texto escrito y el de las filas. Con texto, sigue al
+    // cursor real de egui para que ←/→, Inicio/Fin y el clic se vean.
     let caret_x = if text.is_empty() {
         text_x - widgets::FLOAT_PROMPT_ACCENT_W - widgets::FLOAT_PROMPT_HINT_GAP
     } else {
-        text_x + p.layout_no_wrap(
-            text.clone(), app.ui_font(0.0), th.foreground,
-        ).size().x
+        let cursor = egui::TextEdit::load_state(ui.ctx(), id)
+            .and_then(|s| s.cursor.char_range())
+            .map_or(usize::MAX, |r| r.primary.index.0);
+        let before: String = text.chars().take(cursor).collect();
+        text_x + p.layout_no_wrap(before, app.ui_font(0.0), th.foreground).size().x
     };
     p.rect_filled(
         Rect::from_min_size(
@@ -962,7 +966,7 @@ fn dir_keys(ctx: &egui::Context, filter_empty: bool) -> DirKeys {
     });
     let extra = crate::listnav::read_extra(ctx, filter_empty);
     ctx.input_mut(|i| {
-        // Tab entra a la carpeta igual que Enter.
+        // Enter y Tab eligen la carpeta navegada; → entra en la seleccionada.
         let enter = i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab);
         let left = filter_empty && i.consume_key(Modifiers::NONE, Key::ArrowLeft);
         let back = filter_empty && i.consume_key(Modifiers::NONE, Key::Backspace);
@@ -990,12 +994,6 @@ fn dir_keys(ctx: &egui::Context, filter_empty: bool) -> DirKeys {
 /// sigue abierto (se reinicia al abrir uno nuevo, igual que el filtro).
 fn dir_browse_id(app: &App) -> Id {
     Id::new(("dir_picker_browse_dir", app.picker_opened_frame))
-}
-
-/// Memoria del último clic (para detectar doble clic aunque la fila se haya
-/// movido tras la primera pulsación).
-fn dir_click_id(app: &App) -> Id {
-    Id::new(("dir_picker_click", app.picker_opened_frame))
 }
 
 fn close(app: &mut App) {
@@ -1155,9 +1153,6 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
     // cambia de forma, pero el estado se reinicia cada vez que se abre el popup.
     let nav_id = dir_browse_id(app);
     let stored: Option<PathBuf> = ctx.data(|d| d.get_temp(nav_id));
-    let click_memo: Option<DirClickMemo> = ctx.data(|d| d.get_temp(dir_click_id(app)));
-    let clicked_at = Instant::now();
-    let pointer = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(Pos2::ZERO);
     let browse_dir = stored.clone().unwrap_or_else(|| cwd.clone());
     let entries = list_dir_entries(&browse_dir, &query);
     let rows = entries.len() + 2; // "✓ Ir a esta carpeta" y ".."
@@ -1175,7 +1170,9 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
         crate::listnav::disarm_hover(ctx);
         sel = crate::listnav::step_selection(sel, rows, step, crate::listnav::page_rows(ctx));
     }
-    let key_action = if k.go || k.enter || k.right {
+    let key_action = if k.enter {
+        Some(DirNav::Go(browse_dir.clone()))
+    } else if k.go || k.right {
         Some(dir_enter_action(&browse_dir, &entries, sel, k.go))
     } else if k.left || k.back {
         Some(DirNav::Up(nav_parent(&browse_dir)))
@@ -1188,13 +1185,13 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
     let scroll_sel = scroll_to_selection_once(ctx, scroll_key, sel);
     // Con todas las filas visibles, el pie muestra la ayuda de navegación.
     let help = [
-        "↑↓ mover · ↵/⇥ entrar · ← subir · ⌘↵ ir aquí",
-        "↑↓ · ↵/⇥ entrar · ← subir · ⌘↵ aquí",
-        "↑↓ mover · ↵/⇥ entrar · esc cerrar",
+        "↑↓ mover · ↵/⇥ elegir · → entrar · ← subir",
+        "↑↓ · ↵/⇥ elegir · → entrar · ← subir",
+        "↑↓ mover · ↵/⇥ elegir · esc cerrar",
     ];
     let mut q = query.clone();
     let mut click_action: Option<DirNav> = None;
-    let mut next_memo: Option<DirClickMemo> = None;
+    let mut clicked_row: Option<usize> = None;
     let mut rect = None;
     let a: &App = app;
     area.show(ctx, |ui| {
@@ -1236,7 +1233,7 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
                 .max_height(boxes.results.height())
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let mut draw = |i: usize, label: &str, needle: &str, kind: RowIcon, path: PathBuf, is_dir: bool| {
+                    let mut draw = |i: usize, label: &str, needle: &str, kind: RowIcon, is_dir: bool| {
                         let r = Rect::from_min_size(ui.cursor().min, vec2(boxes.results.width(), row_h));
                         let (rr, resp) = row(ui, a, r, i == sel);
                         if i == sel && scroll_sel {
@@ -1251,35 +1248,15 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
                         };
                         let dbl = resp.double_clicked();
                         if resp.clicked() || dbl {
-                            // Un segundo clic sobre la misma posición puede
-                            // caer en otra fila porque el primero ya entró en
-                            // la carpeta; la memoria lo reconoce como doble.
-                            let remembered = click_memo.as_ref()
-                                .filter(|m| m.pos.distance(pointer) < 12.0
-                                    && clicked_at.duration_since(m.at) < Duration::from_millis(400))
-                                .map(|m| m.path.clone());
-                            let nav = if let Some(path) = remembered {
-                                DirNav::Go(path)
-                            } else {
-                                match dir_row_at(i, &entries) {
-                                    Some(DirRow::GoHere) | None => DirNav::Go(browse_dir.clone()),
-                                    Some(DirRow::Parent) => DirNav::Up(nav_parent(&browse_dir)),
-                                    Some(DirRow::Entry(_)) if is_dir && dbl => DirNav::Go(path.clone()),
-                                    Some(DirRow::Entry(_)) if is_dir => {
-                                        next_memo = Some(DirClickMemo { path: path.clone(), pos: pointer, at: clicked_at });
-                                        DirNav::Browse(path.clone())
-                                    }
-                                    Some(DirRow::Entry(_)) => DirNav::Pick(path.clone()),
-                                }
-                            };
-                            click_action = Some(nav);
+                            clicked_row = Some(i);
+                            click_action = dir_click_action(&browse_dir, &entries, i, dbl);
                         }
                     };
-                    draw(0, "Ir a esta carpeta", "", RowIcon::Check, browse_dir.clone(), true);
-                    draw(1, ".. (Directorio superior)", "", RowIcon::Up, nav_parent(&browse_dir), true);
+                    draw(0, "Ir a esta carpeta", "", RowIcon::Check, true);
+                    draw(1, ".. (Directorio superior)", "", RowIcon::Up, true);
                     for (i, e) in entries.iter().enumerate() {
                         let icon = if e.is_dir { RowIcon::Folder } else { RowIcon::File };
-                        draw(i + 2, &e.name, &q, icon, e.path.clone(), e.is_dir);
+                        draw(i + 2, &e.name, &q, icon, e.is_dir);
                     }
                 });
         });
@@ -1354,12 +1331,11 @@ fn dir_picker(app: &mut App, ctx: &egui::Context) {
             if query_changed {
                 *s = if list_dir_entries(&browse_dir, &q).is_empty() { 0 } else { 2 };
             } else {
-                *s = sel;
+                *s = clicked_row.unwrap_or(sel);
             }
         }
     }
     ctx.data_mut(|d| d.insert_temp(nav_id, next_browse.clone().unwrap_or(browse_dir)));
-    ctx.data_mut(|d| d.insert_temp(dir_click_id(app), next_memo));
     if k.esc || outside_click(app, ctx) {
         close(app);
     } else if let Some((path, is_dir)) = go_path.map(|p| (p, true))
@@ -1555,6 +1531,24 @@ mod tests {
         assert_eq!(dir_enter_action(&browse, &entries, 3, true), DirNav::Go(browse.clone()));
         assert_eq!(dir_enter_action(&browse, &entries, 0, true), DirNav::Go(browse.clone()));
         assert_eq!(dir_row_at(4, &entries), None);
+    }
+
+    #[test]
+    fn clic_simple_selecciona_y_doble_clic_entra() {
+        let browse = PathBuf::from("/a");
+        let dir = DirEntry { name: "proyectos".into(), path: PathBuf::from("/a/proyectos"), is_dir: true };
+        let file = DirEntry { name: "notas.txt".into(), path: PathBuf::from("/a/notas.txt"), is_dir: false };
+        let entries = [dir.clone(), file.clone()];
+        // «Ir a esta carpeta» responde a un solo clic.
+        assert_eq!(dir_click_action(&browse, &entries, 0, false), Some(DirNav::Go(browse.clone())));
+        // El resto sólo se selecciona con un clic.
+        for i in 1..=3 {
+            assert_eq!(dir_click_action(&browse, &entries, i, false), None);
+        }
+        // Doble clic: sube, entra en la carpeta o elige el archivo.
+        assert_eq!(dir_click_action(&browse, &entries, 1, true), Some(DirNav::Up(PathBuf::from("/"))));
+        assert_eq!(dir_click_action(&browse, &entries, 2, true), Some(DirNav::Browse(dir.path.clone())));
+        assert_eq!(dir_click_action(&browse, &entries, 3, true), Some(DirNav::Pick(file.path.clone())));
     }
 
     #[test]

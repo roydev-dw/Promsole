@@ -31,7 +31,17 @@ Void es la terminal del usuario. Con `void-rift ctl` puedes abrir pestañas, eje
 
 ## Aprobación del usuario
 
-Piden confirmación en un cuadro dentro de Void: **todo `ctl tab`** (con o sin `--run`: abrir una terminal ya ejecuta el rc del shell y `git` en esa carpeta), **`ctl run`** y **`ctl close` de una pestaña con un comando corriendo**. `ctl list`, `ctl read` y `ctl close` de una pestaña sin nada corriendo no la piden. **Avisa al usuario antes** de lanzar los que la piden: "Te va a aparecer un cuadro en Void, apruébalo". Si abres varias pestañas seguidas, se encolan ("1 de 3") y el usuario puede aprobarlas juntas. El pedido espera hasta 120 s.
+Piden confirmación en un cuadro dentro de Void: **todo `ctl tab`** (con o sin `--run`: abrir una terminal ya ejecuta el rc del shell y `git` en esa carpeta), **`ctl run`** y **`ctl close` de una pestaña con un comando corriendo**. `ctl list`, `ctl read` y `ctl close` de una pestaña sin nada corriendo no la piden. **Avisa al usuario antes** de lanzar los que la piden: "Te va a aparecer un cuadro en Void, apruébalo". El pedido espera hasta 120 s.
+
+Cada `ctl` espera la respuesta del usuario antes de terminar, así que lanzados uno tras otro aparecen de a uno. **Si tienes varios pedidos a la vez** (por ejemplo, levantar los proyectos de un workspace), lánzalos **en paralelo en una sola llamada de Bash**: se encolan en el mismo cuadro ("1 de 3") y el usuario puede aprobarlos con "Permitir los 3". Guarda la salida y el código de cada uno, y usa un timeout de Bash de al menos 150 s:
+
+```sh
+d=$(mktemp -d)
+( "$VOID_CLI" ctl run --tab 3 "npm run start:dev"; echo "salida=$?" ) > "$d/gateway" 2>&1 &
+( "$VOID_CLI" ctl tab --cwd "/ruta/sms" --title sms --workspace Backend --run "npm run start:dev"; echo "salida=$?" ) > "$d/sms" 2>&1 &
+wait
+for f in "$d"/*; do echo "== ${f##*/}"; cat "$f"; done
+```
 
 - Si la respuesta es `rechazado` (código 2): **no reintentes**. Pregunta al usuario qué quiere hacer.
 - Si es `sin respuesta` (código 3): el usuario no aprobó a tiempo; pregunta si reintentas.
@@ -40,7 +50,7 @@ Piden confirmación en un cuadro dentro de Void: **todo `ctl tab`** (con o sin `
 ## Receta: preparar un workspace
 
 1. Si te dan un `.code-workspace`, léelo y resuelve cada `folders[].path` relativo a la carpeta del archivo. El nombre del workspace es el del archivo sin extensión (`nav.code-workspace` -> `nav`).
-2. Ejecuta `ctl list` para ver qué pestañas existen. Al reabrir Void, las pestañas y workspaces vuelven pero sus servidores no. Por cada carpeta:
+2. Ejecuta `ctl list` para ver qué pestañas existen. Al reabrir Void, las pestañas y workspaces vuelven pero sus servidores no. Decide primero qué hacer con cada carpeta y después lanza todos los pedidos juntos, en paralelo (ver "Aprobación del usuario"):
    - si ya hay una pestaña en ese workspace con ese `cwd` y sin comando corriendo, usa `ctl run --tab <id> "<comando>"`;
    - si ya tiene el comando corriendo, déjala y avísalo al usuario;
    - si no hay ninguna, `ctl tab --cwd … --title <nombre de la carpeta> --workspace <nombre del workspace> --run "<comando>"`.

@@ -1,5 +1,13 @@
 # Novedades de Void
 
+## 0.2.5
+
+- Al renombrar, las flechas mueven el cursor.
+- La salida de los comandos se ve como texto original; la vista estructurada queda en el botón.
+- Selector de directorios: doble clic para entrar en una carpeta, ↵ o ⇥ para elegir la actual.
+- Control remoto: los pedidos de Claude llegan juntos y se aprueban con «Permitir los N».
+- El aviso de actualización sale en un solo lugar y la campana solo muestra «Ver novedades».
+
 ## 0.2.4
 
 - Vista estructurada: ahora se puede seleccionar y copiar el texto (arrastrando y con ⌘C) sin pasar a «Texto original». «Copiar salida» del menú también funciona en esa vista.

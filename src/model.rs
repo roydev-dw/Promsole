@@ -51,7 +51,7 @@ pub struct Block {
     /// (DECSET ?1049h/?1047h/?47h). Se usa para descartar bloques vacíos de
     /// programas fullscreen (claude, vim, htop, etc.) al terminar.
     pub used_alt: bool,
-    /// `true` = texto original en vez de la vista estructurada. No se persiste.
+    /// `true` = texto original (por defecto); `false` = vista estructurada. No se persiste.
     pub raw_view: bool,
     /// Progreso del comando en curso (OSC 9;4). No se persiste.
     pub progress: Option<crate::term::Progress>,
@@ -72,7 +72,7 @@ impl Block {
             restored: false,
             cache: None,
             used_alt: false,
-            raw_view: false,
+            raw_view: true,
             progress: None,
             discard: false,
         }
@@ -107,7 +107,7 @@ impl Block {
             restored: true,
             cache: None,
             used_alt: s.used_alt,
-            raw_view: false,
+            raw_view: true,
             progress: None,
             discard: false,
         }
