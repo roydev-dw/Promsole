@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: roydev-dw.VoidRift
+PackageVersion: 0.2.7
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: void-rift.exe
+    PortableCommandAlias: void-rift
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/roydev-dw/void-rift-releases/releases/download/v0.2.7/Void-0.2.7-windows-x64.zip
+    InstallerSha256: 817176AF9D1B72E7BB00C801410906E0424855EE478C652C8F55B31FCFD24AE0
+    ReleaseDate: 2026-12-14
+ManifestType: installer
+ManifestVersion: 1.28.0
