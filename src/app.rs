@@ -1419,8 +1419,12 @@ impl App {
     /// al correr otros comandos, así que `git status` y similares no lo pisan.
     fn effective_start(&self, ti: usize) -> Option<String> {
         let tab = self.tabs.get(ti)?;
-        let interrupted = self.panes.get(&tab.focused).and_then(|p| p.resume_notice.as_deref());
-        crate::services::effective_start_command(tab.start_command.as_deref(), interrupted)
+        let pane = self.panes.get(&tab.focused);
+        let interrupted = pane.and_then(|p| p.resume_notice.as_deref());
+        // Un comando en curso vive en `pane.running`, no en `blocks`: sólo cuentan los ya cerrados
+        // o restaurados sin terminar. No hace falta `restored`: un bloque vivo siempre tiene fin.
+        let last = pane.and_then(|p| p.blocks.last()).map(|b| (b.command.as_str(), b.exit_code, b.finished.is_some()));
+        crate::services::effective_start_command(tab.start_command.as_deref(), interrupted, last)
     }
 
     /// Guarda como comando de inicio el efectivo si la pestaña no tenía uno

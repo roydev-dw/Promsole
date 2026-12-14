@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.8
+
+- «Levantar» también relanza las pestañas cuyo comando quedó cortado al cerrar Void o al detenerlo.
+
 ## 0.2.7
 
 - Protector de pantalla: tras unos minutos sin uso, una singularidad animada cubre la ventana; los comandos siguen corriendo.
