@@ -16,7 +16,7 @@ use crate::widgets;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const API_URL: &str = "https://api.github.com/repos/roydev-dw/void-rift-releases/releases/latest";
-const RELEASES_URL: &str = "https://github.com/roydev-dw/void-rift-releases/releases";
+pub const RELEASES_URL: &str = "https://github.com/roydev-dw/void-rift-releases/releases";
 /// Página web de la última release: redirige al tag real y no consume la cuota
 /// de la API (60 consultas por hora e IP, que una oficina comparte).
 const LATEST_WEB_URL: &str = "https://github.com/roydev-dw/void-rift-releases/releases/latest";

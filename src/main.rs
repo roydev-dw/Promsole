@@ -243,6 +243,16 @@ fn main() -> eframe::Result<()> {
     if let Some(w) = session.window.as_ref().filter(|w| w.w > 200.0 && w.h > 150.0) {
         viewport = viewport.with_inner_size([w.w, w.h]).with_position([w.x, w.y]);
     }
+    // Depuración: `--window-size AxB` fija el tamaño inicial (px lógicos).
+    if let Some((w, h)) = args
+        .iter()
+        .position(|a| a == "--window-size")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
+    {
+        viewport = viewport.with_inner_size([w, h]);
+    }
     #[cfg(target_os = "macos")]
     {
         viewport = viewport

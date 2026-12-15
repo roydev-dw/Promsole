@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.11
+
+- «Acerca de» renovado: versión y estado de actualización, últimas novedades, créditos y enlaces.
+
 ## 0.2.10
 
 - Configuración → Cuenta: exporta tus ajustes a un archivo e impórtalos después (se guarda una copia de los actuales).

@@ -138,6 +138,18 @@ fn settings_button(
     color: Color32,
     id: Id,
 ) -> bool {
+    settings_button_resp(ui, th, font, label, color, id).clicked()
+}
+
+/// Igual que `settings_button`, pero devuelve la `Response` (para tooltip y cursor).
+fn settings_button_resp(
+    ui: &mut Ui,
+    th: &Theme,
+    font: FontId,
+    label: &str,
+    color: Color32,
+    id: Id,
+) -> egui::Response {
     let width = settings_button_width(ui, &font, label);
     let (r, resp) = ui.allocate_exact_size(vec2(width, BUTTON_H), Sense::click());
     let bg = if resp.hovered() {
@@ -151,7 +163,7 @@ fn settings_button(
     ui.painter()
         .text(r.center(), Align2::CENTER_CENTER, label, font, color);
     let _ = id;
-    resp.clicked()
+    resp
 }
 
 /// Fila de ajuste: etiqueta arriba, descripción muted debajo (si la hay),
@@ -1742,16 +1754,276 @@ fn privacy(
     });
 }
 
-fn about(ui: &mut Ui, _app: &App, th: &Theme) {
-    ui.label(
-        RichText::new("Void")
-            .font(semibold(22.0))
-            .color(th.foreground),
+/// Personas de «Creado por»: (nombre, usuario, URL, rol).
+/// El repo fuente (roydev-dw/Promsole) es privado, así que la lista no se
+/// puede leer en ejecución: se actualiza a mano con
+/// `gh api repos/roydev-dw/Promsole/contributors`.
+const PEOPLE: &[(&str, &str, &str, &str)] = &[
+    ("Gustavo Pezzini", "roydev-dw", "https://github.com/roydev-dw", "Diseño y desarrollo"),
+    ("Jonathan Leiva", "jonathanleivag", "https://github.com/jonathanleivag", "Contribuidores"),
+];
+
+const LINKS: &[(&str, &str)] = &[
+    ("Reportar un problema", "https://github.com/roydev-dw/void-rift-releases/issues/new"),
+    ("Licencia MIT", "https://github.com/roydev-dw/void-rift-releases/blob/main/LICENSE"),
+];
+
+/// Cuántas versiones de CHANGELOG.md se muestran en «Novedades».
+const NOVEDADES_N: usize = 3;
+
+/// Plataforma que se muestra junto a la versión. Cada binario solo conoce su
+/// propia arquitectura (el de macOS se distribuye universal).
+fn platform_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") { "macOS · Apple Silicon" } else { "macOS · Intel" }
+    } else if cfg!(windows) {
+        "Windows x64"
+    } else {
+        "Linux"
+    }
+}
+
+/// Lee las `n` primeras versiones del CHANGELOG: secciones `## x.y.z` con
+/// viñetas `- `. Tolera líneas en blanco y une las líneas de continuación.
+fn parse_novedades(md: &str, n: usize) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in md.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("## ") {
+            if out.len() == n {
+                break;
+            }
+            out.push((v.trim().to_string(), Vec::new()));
+        } else if let Some((_, items)) = out.last_mut() {
+            if let Some(b) = line.strip_prefix("- ") {
+                items.push(b.trim().to_string());
+            } else if !line.is_empty() {
+                if let Some(last) = items.last_mut() {
+                    last.push(' ');
+                    last.push_str(line);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum UpdateTone {
+    Ok,
+    New,
+    Muted,
+}
+
+/// Texto y tono del estado de actualización de «Acerca de».
+fn update_status(
+    checking: bool,
+    pending: Option<&str>,
+    started: bool,
+    failed: bool,
+    auto_check: bool,
+) -> (String, UpdateTone) {
+    if checking {
+        ("Buscando…".into(), UpdateTone::Muted)
+    } else if let Some(v) = pending {
+        if started {
+            ("Actualizando: al terminar, cierra y vuelve a abrir Void".into(), UpdateTone::Muted)
+        } else {
+            (format!("Hay una versión nueva: {v}"), UpdateTone::New)
+        }
+    } else if failed {
+        ("Sin conexión".into(), UpdateTone::Muted)
+    } else if !auto_check {
+        ("Búsqueda automática desactivada".into(), UpdateTone::Muted)
+    } else {
+        ("Estás al día".into(), UpdateTone::Ok)
+    }
+}
+
+/// Icono de la app como textura (se decodifica una sola vez).
+fn app_icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = Id::new("about_icon_tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let img = image::load_from_memory(include_bytes!("../assets/icon-256.png")).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let tex = ctx.load_texture(
+        "about_icon",
+        egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
+        egui::TextureOptions::LINEAR,
     );
-    ui.add_space(8.0);
-    ui.label(RichText::new(format!("Versión v{}", env!("CARGO_PKG_VERSION"))).color(th.muted()));
-    ui.add_space(6.0);
-    ui.label(RichText::new("Hecha en Rust con egui.").color(th.muted()));
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Etiqueta de botón: la completa si cabe en el ancho disponible, si no la corta.
+fn fit_label<'a>(ui: &Ui, font: &FontId, full: &'a str, short: &'a str) -> &'a str {
+    if settings_button_width(ui, font, full) <= ui.available_width() { full } else { short }
+}
+
+/// Texto que abre una URL: acento al pasar el puntero, cursor de mano y
+/// tooltip con la dirección.
+fn link_text(ui: &mut Ui, th: &Theme, font: FontId, text: &str, url: &str) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, th.foreground);
+    let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(url);
+    let col = if resp.hovered() { th.accent } else { th.foreground };
+    ui.painter().galley(r.min, g, col);
+    if resp.hovered() {
+        ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, col));
+    }
+    if resp.clicked() {
+        crate::updates::open_url(url);
+    }
+}
+
+/// Fila «rol → persona». Si no caben en una línea, la persona baja debajo.
+fn person_row(ui: &mut Ui, app: &App, th: &Theme, role: &str, text: &str, url: &str) {
+    let font = inter(app, 0.0);
+    let w = ui.available_width();
+    let rw = ui.painter().layout_no_wrap(role.to_string(), font.clone(), th.foreground).size().x;
+    let tw = ui.painter().layout_no_wrap(text.to_string(), font.clone(), th.foreground).size().x;
+    let one_line = rw + tw + 24.0 <= w;
+    let line_h = ui.painter().layout_no_wrap("A".into(), font.clone(), th.foreground).size().y;
+    let h = if one_line { ROW_H - 12.0 } else { 2.0 * line_h + 2.0 * ROW_PAD_Y + 4.0 };
+    let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let mut child = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
+    if one_line {
+        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, role, font.clone(), th.foreground);
+        let lr = Rect::from_center_size(pos2(r.right() - tw / 2.0, r.center().y), vec2(tw, line_h));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(lr));
+        link_text(&mut c, th, font, text, url);
+    } else {
+        ui.painter().text(pos2(r.left(), r.top() + ROW_PAD_Y), Align2::LEFT_TOP, role, font.clone(), th.muted());
+        child.add_space(ROW_PAD_Y + line_h + 4.0);
+        link_text(&mut child, th, font, text, url);
+    }
+    ui.painter().hline(r.x_range(), r.bottom() + 1.0, Stroke::new(1.0, th.border()));
+}
+
+fn about(ui: &mut Ui, app: &App, th: &Theme, check_now: &mut bool, do_update: &mut bool) {
+    // ---- Cabecera: icono, nombre, lema, versión y estado de actualización.
+    ui.horizontal_top(|ui| {
+        match app_icon(ui.ctx()) {
+            Some(tex) => {
+                ui.add(egui::Image::new(&tex).fit_to_exact_size(vec2(64.0, 64.0)));
+            }
+            None => {
+                ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            }
+        }
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Void").font(semibold(24.0)).color(th.foreground));
+            ui.label(
+                RichText::new("Terminal de bloques simple para el día a día.")
+                    .font(inter(app, 0.0))
+                    .color(th.muted()),
+            );
+        });
+    });
+    ui.add_space(14.0);
+    let pending = app.updates.pending().map(|r| r.version.clone());
+    let started = app.updates.update_started;
+    let checking = app.updates.checking();
+    let (text, tone) = update_status(
+        checking,
+        pending.as_deref(),
+        started,
+        app.updates.failed,
+        app.settings.check_updates,
+    );
+    ui.horizontal_wrapped(|ui| {
+        let mut pill = format!("v{} · {}", crate::updates::CURRENT, platform_label());
+        let pf = FontId::monospace(12.0);
+        let mut g = ui.painter().layout_no_wrap(pill.clone(), pf.clone(), th.foreground);
+        // Ventana estrecha: solo la versión (la plataforma queda en el tooltip).
+        let narrow = g.size().x + 16.0 > ui.available_width();
+        if narrow {
+            pill = format!("v{}", crate::updates::CURRENT);
+            g = ui.painter().layout_no_wrap(pill, pf, th.foreground);
+        }
+        let (r, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 8.0), Sense::hover());
+        if narrow {
+            resp.tip(platform_label());
+        }
+        ui.painter().rect_filled(r, 6.0, th.surface2());
+        ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, th.border()), egui::StrokeKind::Inside);
+        ui.painter().galley(r.center() - g.size() / 2.0, g, th.foreground);
+        ui.add_space(6.0);
+        let col = match tone {
+            UpdateTone::Ok => th.success(),
+            UpdateTone::New => th.accent,
+            UpdateTone::Muted => th.muted(),
+        };
+        ui.label(RichText::new(text).font(inter(app, -1.0)).color(col));
+    });
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        if pending.is_some() && !started {
+            if settings_button(ui, th, inter(app, 0.0), "Actualizar", th.accent, Id::new("about_update")) {
+                *do_update = true;
+            }
+        }
+        let f = inter(app, 0.0);
+        let label = if checking { "Buscando…" } else { fit_label(ui, &f, "Buscar actualizaciones", "Buscar") };
+        let r = settings_button_resp(ui, th, inter(app, 0.0), label, th.foreground, Id::new("about_check"));
+        if r.clicked() && !checking {
+            *check_now = true;
+        }
+    });
+
+    // ---- Novedades: las últimas versiones del CHANGELOG (embebido al compilar).
+    section_heading(ui, th, "Novedades");
+    let bf = inter(app, 0.0);
+    for (i, (version, items)) in parse_novedades(include_str!("../CHANGELOG.md"), NOVEDADES_N).iter().enumerate() {
+        if i > 0 {
+            ui.add_space(14.0);
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(version).font(semibold(14.0)).color(th.foreground));
+            if version == crate::updates::CURRENT {
+                ui.label(RichText::new("esta versión").font(inter(app, -1.0)).color(th.muted()));
+            }
+        });
+        ui.add_space(4.0);
+        for item in items {
+            let w = ui.available_width();
+            let g = ui.painter().layout(item.clone(), bf.clone(), th.foreground, (w - 16.0).max(80.0));
+            let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 3.0), Sense::hover());
+            ui.painter().text(r.left_top() + vec2(4.0, 0.0), Align2::LEFT_TOP, "•", bf.clone(), th.muted());
+            ui.painter().galley(r.left_top() + vec2(16.0, 0.0), g, th.foreground);
+        }
+    }
+    ui.add_space(10.0);
+    let all = crate::updates::RELEASES_URL;
+    let f = inter(app, 0.0);
+    let label = fit_label(ui, &f, "Ver todas las novedades", "Ver todas");
+    let r = settings_button_resp(ui, th, inter(app, 0.0), label, th.foreground, Id::new("about_notes"));
+    if r.on_hover_cursor(egui::CursorIcon::PointingHand).tip(all).clicked() {
+        crate::updates::open_url(all);
+    }
+
+    // ---- Creado por
+    section_heading(ui, th, "Creado por");
+    for (name, handle, url, role) in PEOPLE {
+        person_row(ui, app, th, role, &format!("{name} · {handle}"), url);
+    }
+
+    // ---- Enlaces
+    section_heading(ui, th, "Enlaces");
+    let latest = format!("{}/latest", crate::updates::RELEASES_URL);
+    ui.horizontal_wrapped(|ui| {
+        let mut links: Vec<(&str, &str)> = vec![("Página de descargas", latest.as_str())];
+        links.extend(LINKS.iter().copied());
+        for (label, url) in links {
+            let r = settings_button_resp(ui, th, inter(app, 0.0), label, th.foreground, Id::new(("about_link", label)));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).tip(url).clicked() {
+                crate::updates::open_url(url);
+            }
+        }
+    });
+    ui.add_space(24.0);
 }
 
 /// Dibuja la vista de configuración dentro del `CentralPanel`.
@@ -1770,6 +2042,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut theme_pick: Option<String> = None;
     let mut clear_history = false;
     let mut check_now = false;
+    let mut do_update = false;
     let mut preview_saver = false;
     let mut config_action: Option<ConfigAction> = None;
 
@@ -1845,7 +2118,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                 SettingsPage::Features => features(ui, app, &th, &mut s, &mut clear_history),
                 SettingsPage::Keyboard => keyboard(ui, app, &th),
                 SettingsPage::Privacy => privacy(ui, app, &th, &mut s, &mut clear_history, &mut check_now),
-                SettingsPage::About => about(ui, app, &th),
+                SettingsPage::About => about(ui, app, &th, &mut check_now, &mut do_update),
                 }
             });
         },
@@ -1913,6 +2186,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     if check_now {
         app.updates.check_now(&ctx);
     }
+    if do_update {
+        app.start_update(&ctx);
+    }
     if preview_saver {
         app.protector.activate(std::time::Instant::now());
     }
@@ -1935,5 +2211,40 @@ mod tests_hist {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1043), "1.043");
         assert_eq!(thousands(1234567), "1.234.567");
+    }
+}
+
+#[cfg(test)]
+mod tests_about {
+    use super::*;
+
+    const MD: &str = "# Novedades de Void\n\n## 0.2.10\n\n- Uno.\n\n- Dos\n  continúa.\n\n## 0.2.9\n- Tres.\n## 0.2.8\n- Cuatro.\n## 0.2.7\n- Cinco.\n";
+
+    #[test]
+    fn toma_las_primeras_versiones() {
+        let v = parse_novedades(MD, 3);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0].0, "0.2.10");
+        assert_eq!(v[0].1, vec!["Uno.", "Dos continúa."]);
+        assert_eq!(v[2].0, "0.2.8");
+        assert!(parse_novedades("", 3).is_empty());
+        assert!(parse_novedades("sin secciones\n- x", 3).is_empty());
+    }
+
+    #[test]
+    fn changelog_real_trae_la_version_actual() {
+        let v = parse_novedades(include_str!("../CHANGELOG.md"), 3);
+        assert_eq!(v.len(), 3);
+        assert!(v.iter().all(|(_, items)| !items.is_empty()));
+    }
+
+    #[test]
+    fn estado_de_actualizacion() {
+        use UpdateTone::*;
+        assert_eq!(update_status(true, None, false, false, true).0, "Buscando…");
+        assert_eq!(update_status(false, Some("9.9.9"), false, false, true), ("Hay una versión nueva: 9.9.9".into(), New));
+        assert_eq!(update_status(false, None, false, true, true), ("Sin conexión".into(), Muted));
+        assert_eq!(update_status(false, None, false, false, true), ("Estás al día".into(), Ok));
+        assert_eq!(update_status(false, None, false, false, false).1, Muted);
     }
 }
