@@ -2748,8 +2748,14 @@ impl App {
             });
         }
         if self.started.elapsed().as_secs() > 25 {
-            // Safety net: never hang if the picture never arrives.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // Red de seguridad: nunca quedarse colgado si la imagen no llega. Sale con
+            // error y dice por qué, para que la prueba de humo no lo confunda con un cierre normal.
+            eprintln!(
+                "captura no generada tras {secs:.1} s: {frames} cuadros, pedida={}, ocupado={busy}",
+                self.screenshot_requested,
+                frames = *frames,
+            );
+            std::process::exit(2);
         }
     }
 }
