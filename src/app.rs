@@ -2747,7 +2747,9 @@ impl App {
                 c2.send_viewport_cmd(egui::ViewportCommand::Close);
             });
         }
-        if self.started.elapsed().as_secs() > 25 {
+        // En máquinas sin GPU (el runner de Windows dibuja por software a ~5 cuadros/s)
+        // los 120 cuadros pueden tardar más de 25 s: el margen es amplio.
+        if self.started.elapsed().as_secs() > 90 {
             // Red de seguridad: nunca quedarse colgado si la imagen no llega. Sale con
             // error y dice por qué, para que la prueba de humo no lo confunda con un cierre normal.
             eprintln!(
