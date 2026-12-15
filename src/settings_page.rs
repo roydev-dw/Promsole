@@ -536,7 +536,7 @@ fn account_row(
     clicked
 }
 
-fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rect) {
+fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rect, cfg: &mut Option<ConfigAction>) {
     let _ = rect;
     let name = &app.user_name;
     let user_host = format!(
@@ -630,6 +630,105 @@ fn account(ui: &mut Ui, app: &App, th: &Theme, s: &mut Settings, rect: egui::Rec
     }
     let sh = shell::user_shell();
     account_row(ui, app, th, "Shell", &sh, None, true);
+    config_section(ui, app, th, cfg);
+}
+
+/// Acción pedida desde «Configuración»; `show` la ejecuta al final del cuadro
+/// (los diálogos nativos son modales y abren en el hilo de la interfaz).
+#[derive(Clone, Copy, PartialEq)]
+enum ConfigAction {
+    Exportar,
+    Importar,
+}
+
+/// Mensaje del último export/import: (texto, éxito). Vive en la memoria de egui.
+const CFG_MSG: &str = "cfg_msg";
+const CFG_CONFIRM: &str = "cfg_confirm";
+
+/// Sección «Configuración»: exportar e importar los ajustes (solo ajustes).
+fn config_section(ui: &mut Ui, app: &App, th: &Theme, cfg: &mut Option<ConfigAction>) {
+    let ctx = ui.ctx().clone();
+    let confirm: bool = ctx.data_mut(|d| d.get_temp(Id::new(CFG_CONFIRM))).unwrap_or(false);
+    let msg: Option<(String, bool)> = ctx.data_mut(|d| d.get_temp(Id::new(CFG_MSG)));
+    section_heading(ui, th, "Configuración");
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Exportar configuración",
+        "Guarda tus ajustes en un archivo para restaurarlos después.",
+        |ui| {
+            if settings_button(ui, th, inter(app, -1.0), "Exportar…", th.foreground, Id::new("cfg_export")) {
+                *cfg = Some(ConfigAction::Exportar);
+            }
+        },
+    );
+    row_with_desc(
+        ui,
+        app,
+        th,
+        "Importar configuración",
+        "Reemplaza tus ajustes; antes se guarda una copia.",
+        |ui| {
+            if settings_button(ui, th, inter(app, -1.0), "Importar…", th.foreground, Id::new("cfg_import")) {
+                ctx.data_mut(|d| d.insert_temp(Id::new(CFG_CONFIRM), true));
+                ctx.data_mut(|d| d.remove::<(String, bool)>(Id::new(CFG_MSG)));
+            }
+        },
+    );
+    if confirm {
+        row_with_desc(
+            ui,
+            app,
+            th,
+            "¿Reemplazar tus ajustes?",
+            "Se guardará una copia de los actuales en la carpeta de datos.",
+            |ui| {
+                // right_to_left: el primero queda a la derecha.
+                if settings_button(ui, th, inter(app, -1.0), "Elegir archivo…", th.accent, Id::new("cfg_go")) {
+                    ctx.data_mut(|d| d.insert_temp(Id::new(CFG_CONFIRM), false));
+                    *cfg = Some(ConfigAction::Importar);
+                }
+                if settings_button(ui, th, inter(app, -1.0), "Cancelar", th.foreground, Id::new("cfg_cancel")) {
+                    ctx.data_mut(|d| d.insert_temp(Id::new(CFG_CONFIRM), false));
+                }
+            },
+        );
+    }
+    if let Some((text, ok)) = msg {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(text)
+                .font(inter(app, -0.5))
+                .color(if ok { th.success() } else { th.error() }),
+        );
+    }
+}
+
+/// Ejecuta la acción de configuración y deja el mensaje para la página.
+fn run_config_action(app: &mut App, ctx: &egui::Context, action: ConfigAction) {
+    use crate::config_io as c;
+    let result: Option<Result<&'static str, c::ErrorConfig>> = match action {
+        ConfigAction::Exportar => c::elegir_destino()
+            .map(|p| c::exportar_a(&p, &app.settings).map(|_| "Configuración exportada.")),
+        ConfigAction::Importar => c::elegir_origen().map(|p| {
+            c::importar_desde(&p, &app.settings).map(|nuevo| {
+                app.apply_imported_settings(nuevo, ctx);
+                "Configuración importada. La anterior quedó respaldada."
+            })
+        }),
+    };
+    // Cancelar el diálogo no deja mensaje.
+    let msg = result.map(|r| match r {
+        Ok(m) => (m.to_string(), true),
+        Err(e) => (e.mensaje().to_string(), false),
+    });
+    ctx.data_mut(|d| match msg {
+        Some(m) => {
+            d.insert_temp(Id::new(CFG_MSG), m);
+        }
+        None => d.remove::<(String, bool)>(Id::new(CFG_MSG)),
+    });
 }
 
 /// Slider de tamaño de fuente: pista con la parte recorrida en accent y
@@ -1672,6 +1771,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut clear_history = false;
     let mut check_now = false;
     let mut preview_saver = false;
+    let mut config_action: Option<ConfigAction> = None;
 
     // ------------------------------------------------------ título centrado
     let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
@@ -1731,7 +1831,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
                 // Margen entre el contenido y la barra de scroll.
                 ui.set_max_width((ui.available_width() - SCROLL_GAP).max(120.0));
                 match selected {
-                SettingsPage::Account => account(ui, app, &th, &mut s, content),
+                SettingsPage::Account => account(ui, app, &th, &mut s, content, &mut config_action),
                 SettingsPage::Appearance => appearance(
                     ui,
                     app,
@@ -1818,6 +1918,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     if clear_history {
         app.do_action(Action::ClearHistory, &ctx);
+    }
+    // Al final: `s` (copia anterior) ya no se usa y no pisa lo importado.
+    if let Some(a) = config_action {
+        run_config_action(app, &ctx, a);
     }
 }
 

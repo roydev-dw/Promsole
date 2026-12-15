@@ -7,6 +7,7 @@ mod app;
 mod boxdraw;
 mod approval_ui;
 mod code_regions;
+mod config_io;
 mod closed_tabs;
 mod cmdcheck;
 mod context;
@@ -57,6 +58,16 @@ fn main() -> eframe::Result<()> {
             AttachConsole(u32::MAX);
         }
         std::process::exit(control::client::run_cli(&args[2..]));
+    }
+    // Depuración: exporta/importa los ajustes sin diálogos ni ventana.
+    if args.iter().any(|a| a == "--export-config" || a == "--import-config") {
+        #[cfg(windows)]
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+        if let Some(code) = config_io::cli(&args) {
+            std::process::exit(code);
+        }
     }
     if args.iter().any(|a| a == "--test-notification") {
         let sample = notify::CommandCompletion {

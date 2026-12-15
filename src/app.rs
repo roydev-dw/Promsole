@@ -2270,6 +2270,20 @@ impl App {
         self.save_settings();
     }
 
+    /// Aplica unos ajustes importados en caliento, igual que si el usuario los
+    /// hubiera cambiado en Configuración (la página aplica el tema por separado
+    /// y el resto por comparación). `config_io` ya los guardó en disco.
+    pub fn apply_imported_settings(&mut self, new: Settings, ctx: &egui::Context) {
+        if new.import_shell_history && !self.settings.import_shell_history {
+            self.history.reimport_if_missing();
+            self.history_dirty = true;
+        }
+        let theme = new.theme.clone();
+        let old = std::mem::replace(&mut self.settings, new);
+        self.apply_quake_settings(&old, ctx);
+        self.set_theme(&theme, ctx); // limpia cachés, aplica el estilo y guarda
+    }
+
     pub fn save_settings(&mut self) {
         if !self.readonly {
             save_json(&settings_path(), &self.settings);

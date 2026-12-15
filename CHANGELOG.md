@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.10
+
+- Configuración → Cuenta: exporta tus ajustes a un archivo e impórtalos después (se guarda una copia de los actuales).
+
 ## 0.2.9
 
 - Doble clic en la barra superior: amplía o restaura la ventana, como en macOS y Windows.
