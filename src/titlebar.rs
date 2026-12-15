@@ -59,6 +59,9 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     if resp.drag_started() {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
+    if resp.double_clicked() {
+        doble_clic_en_barra(&ctx);
+    }
 
     // Holgura para los semáforos en macOS (en los demás sistemas, margen normal).
     let left = LEFT_GUTTER;
@@ -193,5 +196,20 @@ pub fn title_bar(app: &mut App, ui: &mut egui::Ui) {
     }
     if avatar_resp.clicked() {
         app.open_settings(SettingsPage::Account);
+    }
+}
+
+/// Doble clic en una zona libre de la barra: en macOS respeta la preferencia
+/// del sistema; en los demás, maximiza o restaura como una barra nativa.
+fn doble_clic_en_barra(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = ctx;
+        crate::macos_titlebar::doble_clic_en_barra();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let maximizada = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximizada));
     }
 }

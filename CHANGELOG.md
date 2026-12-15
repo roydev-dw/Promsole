@@ -1,5 +1,9 @@
 # Novedades de Void
 
+## 0.2.9
+
+- Doble clic en la barra superior: amplía o restaura la ventana, como en macOS y Windows.
+
 ## 0.2.8
 
 - «Levantar» también relanza las pestañas cuyo comando quedó cortado al cerrar Void o al detenerlo.

@@ -7,7 +7,47 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWindow, NSWindowButton, NSWindowStyleMask};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
+
+/// Qué hace el doble clic en la barra de título, según la preferencia del
+/// sistema (Ajustes → Escritorio y Dock → «Doble clic en la barra de título»).
+#[derive(Debug, PartialEq, Eq)]
+enum AccionDobleClic {
+    Ampliar,
+    Minimizar,
+    Nada,
+}
+
+/// `AppleActionOnDoubleClick` vale «Maximize», «Fill», «Minimize» o «None»;
+/// sin valor, macOS amplía. Los sistemas viejos sólo guardan
+/// `AppleMiniaturizeOnDoubleClick`.
+fn accion_doble_clic(accion: Option<&str>, minimizar_viejo: bool) -> AccionDobleClic {
+    match accion {
+        Some("Minimize") => AccionDobleClic::Minimizar,
+        Some("None") => AccionDobleClic::Nada,
+        Some(_) => AccionDobleClic::Ampliar,
+        None if minimizar_viejo => AccionDobleClic::Minimizar,
+        None => AccionDobleClic::Ampliar,
+    }
+}
+
+/// Doble clic en la barra propia: hace lo mismo que en una barra nativa.
+pub fn doble_clic_en_barra() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(ventana) = NSApplication::sharedApplication(mtm).keyWindow() else {
+        return;
+    };
+    let prefs = NSUserDefaults::standardUserDefaults();
+    let accion = prefs.stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s| s.to_string());
+    let minimizar_viejo = prefs.boolForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick"));
+    match accion_doble_clic(accion.as_deref(), minimizar_viejo) {
+        AccionDobleClic::Ampliar => ventana.zoom(None),
+        AccionDobleClic::Minimizar => ventana.miniaturize(None),
+        AccionDobleClic::Nada => {}
+    }
+}
 
 /// Deja los semáforos con su centro a `barra / 2` pt del borde superior de la
 /// ventana. Es idempotente: sólo escribe frames cuando difieren de lo deseado,
@@ -74,4 +114,19 @@ fn distinto(a: NSRect, b: NSRect) -> bool {
         || (a.origin.y - b.origin.y).abs() > 0.01
         || (a.size.width - b.size.width).abs() > 0.01
         || (a.size.height - b.size.height).abs() > 0.01
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doble_clic_sigue_la_preferencia_del_sistema() {
+        assert_eq!(accion_doble_clic(None, false), AccionDobleClic::Ampliar);
+        assert_eq!(accion_doble_clic(Some("Maximize"), false), AccionDobleClic::Ampliar);
+        assert_eq!(accion_doble_clic(Some("Fill"), false), AccionDobleClic::Ampliar);
+        assert_eq!(accion_doble_clic(Some("Minimize"), false), AccionDobleClic::Minimizar);
+        assert_eq!(accion_doble_clic(Some("None"), true), AccionDobleClic::Nada);
+        assert_eq!(accion_doble_clic(None, true), AccionDobleClic::Minimizar);
+    }
 }
