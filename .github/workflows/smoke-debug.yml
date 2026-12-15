@@ -1,0 +1,72 @@
+name: Diagnóstico de la prueba de humo (Windows)
+
+# Se lanza a mano: gh workflow run smoke-debug.yml -f ref=v0.2.11
+# Compila con el perfil de la release y corre la prueba de humo varias veces,
+# guardando el código de salida, la salida de Void y el registro de errores de Windows.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Etiqueta o commit a probar"
+        required: true
+        default: "main"
+      profile:
+        description: "Perfil de cargo (dist o release)"
+        required: true
+        default: "dist"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --profile ${{ inputs.profile }}
+      - name: Prueba de humo con diagnóstico
+        shell: pwsh
+        env:
+          WGPU_BACKEND: dx12
+          RUST_BACKTRACE: full
+          RUST_LOG: warn
+        run: |
+          $exe = "target/${{ inputs.profile }}/void-rift.exe"
+          New-Item -ItemType Directory -Force -Path diag | Out-Null
+          for ($i = 1; $i -le 3; $i++) {
+            $data = Join-Path $env:RUNNER_TEMP "void-data-$i"
+            New-Item -ItemType Directory -Force -Path $data | Out-Null
+            $env:TS_DATA_DIR = $data
+            $png = Join-Path $PWD "diag/smoke-$i.png"
+            $out = "diag/stdout-$i.txt"; $err = "diag/stderr-$i.txt"
+            $t0 = Get-Date
+            $p = Start-Process -FilePath $exe -ArgumentList '--screenshot', $png -PassThru `
+                   -RedirectStandardOutput $out -RedirectStandardError $err
+            $done = $p.WaitForExit(120000)
+            if (-not $done) { $p.Kill() }
+            $p.WaitForExit()
+            $secs = [int]((Get-Date) - $t0).TotalSeconds
+            $code = $p.ExitCode
+            $hex = '0x{0:X8}' -f ([uint32]([int64]$code -band 0xFFFFFFFF))
+            $ok = Test-Path $png
+            Write-Host "=== intento $i: terminó=$done segundos=$secs código=$code ($hex) captura=$ok"
+            Write-Host "--- stderr $i"; Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 60
+            Write-Host "--- stdout $i"; Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 20
+            Write-Host "--- archivos en TS_DATA_DIR $i"; Get-ChildItem $data -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String | Write-Host
+          }
+          Write-Host "=== Registro de aplicación de Windows (errores de void-rift)"
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'void-rift' } |
+            Select-Object -First 10 |
+            ForEach-Object { Write-Host "[$($_.TimeCreated)] $($_.ProviderName) $($_.Id)"; Write-Host $_.Message; Write-Host '' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-debug
+          path: diag/
+          if-no-files-found: ignore
