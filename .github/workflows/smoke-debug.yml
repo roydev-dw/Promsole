@@ -52,9 +52,9 @@ jobs:
             $p.WaitForExit()
             $secs = [int]((Get-Date) - $t0).TotalSeconds
             $code = $p.ExitCode
-            $hex = '0x{0:X8}' -f ([uint32]([int64]$code -band 0xFFFFFFFF))
+            $hex = '0x{0:X8}' -f $code
             $ok = Test-Path $png
-            Write-Host "=== intento $i: terminó=$done segundos=$secs código=$code ($hex) captura=$ok"
+            Write-Host "=== intento ${i}: terminó=$done segundos=$secs código=$code ($hex) captura=$ok"
             Write-Host "--- stderr $i"; Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 60
             Write-Host "--- stdout $i"; Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 20
             Write-Host "--- archivos en TS_DATA_DIR $i"; Get-ChildItem $data -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String | Write-Host
