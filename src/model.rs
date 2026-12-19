@@ -337,10 +337,7 @@ impl Pane {
         self.running = Some(block);
         self.selected_block = None;
         self.scroll_to_bottom = true;
-        // Lines end with \r like a keyboard Enter; newlines inside become continuation lines.
-        let text = command.replace('\n', "\r");
-        shell.write(text.as_bytes());
-        shell.write(b"\r");
+        shell.write(&crate::pty_input::command(command));
     }
 
     /// Handle everything the shell sent since the last frame. Returns true when

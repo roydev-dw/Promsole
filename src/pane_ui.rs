@@ -2059,92 +2059,6 @@ pub(crate) fn fmt_duration(secs: f64) -> String {
     }
 }
 
-/// Keystrokes → bytes for a program running in the terminal.
-pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-    if m.command && !m.ctrl {
-        return None;
-    }
-    if m.ctrl {
-        let letter = match key {
-            Key::A => b'a',
-            Key::B => b'b',
-            Key::C => b'c',
-            Key::D => b'd',
-            Key::E => b'e',
-            Key::F => b'f',
-            Key::G => b'g',
-            Key::H => b'h',
-            Key::I => b'i',
-            Key::J => b'j',
-            Key::K => b'k',
-            Key::L => b'l',
-            Key::M => b'm',
-            Key::N => b'n',
-            Key::O => b'o',
-            Key::P => b'p',
-            Key::Q => b'q',
-            Key::R => b'r',
-            Key::S => b's',
-            Key::T => b't',
-            Key::U => b'u',
-            Key::V => b'v',
-            Key::W => b'w',
-            Key::X => b'x',
-            Key::Y => b'y',
-            Key::Z => b'z',
-            Key::OpenBracket => return Some(vec![0x1b]),
-            Key::Backslash => return Some(vec![0x1c]),
-            Key::CloseBracket => return Some(vec![0x1d]),
-            _ => 0,
-        };
-        if letter != 0 {
-            return Some(vec![letter & 0x1f]);
-        }
-    }
-    let arrow = |c: u8| -> Vec<u8> {
-        if m.alt {
-            vec![0x1b, b'[', b'1', b';', b'3', c]
-        } else if app_cursor {
-            vec![0x1b, b'O', c]
-        } else {
-            vec![0x1b, b'[', c]
-        }
-    };
-    Some(match key {
-        Key::Enter => b"\r".to_vec(),
-        Key::Backspace => {
-            if m.alt {
-                vec![0x1b, 0x7f]
-            } else {
-                vec![0x7f]
-            }
-        }
-        Key::Tab => {
-            if m.shift {
-                b"\x1b[Z".to_vec()
-            } else {
-                b"\t".to_vec()
-            }
-        }
-        Key::Escape => vec![0x1b],
-        Key::ArrowUp => arrow(b'A'),
-        Key::ArrowDown => arrow(b'B'),
-        Key::ArrowRight => arrow(b'C'),
-        Key::ArrowLeft => arrow(b'D'),
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        Key::Insert => b"\x1b[2~".to_vec(),
-        Key::F1 => b"\x1bOP".to_vec(),
-        Key::F2 => b"\x1bOQ".to_vec(),
-        Key::F3 => b"\x1bOR".to_vec(),
-        Key::F4 => b"\x1bOS".to_vec(),
-        _ => return None,
-    })
-}
-
 /// Send this frame's keyboard input to the running program.
 fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
     let events = ui.input(|i| i.events.clone());
@@ -2167,13 +2081,7 @@ fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
                 }
             }
             Event::Paste(t) => {
-                if bracketed {
-                    shell.write(b"\x1b[200~");
-                    shell.write(t.as_bytes());
-                    shell.write(b"\x1b[201~");
-                } else {
-                    shell.write(t.as_bytes());
-                }
+                shell.write(&crate::pty_input::paste(&t, bracketed));
                 typed = true;
             }
             Event::Key {
@@ -2182,7 +2090,7 @@ fn forward_keys(app: &mut App, ui: &egui::Ui, id: PaneId) {
                 modifiers,
                 ..
             } => {
-                if let Some(b) = key_bytes(key, modifiers, app_cursor) {
+                if let Some(b) = crate::pty_input::key(key, modifiers, app_cursor) {
                     shell.write(&b);
                     typed = true;
                 }

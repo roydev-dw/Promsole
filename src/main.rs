@@ -26,6 +26,7 @@ mod notify;
 mod overlays;
 mod pane_ui;
 mod protector;
+mod pty_input;
 mod services;
 mod shell;
 mod settings_page;

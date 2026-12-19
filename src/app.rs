@@ -641,9 +641,9 @@ impl App {
     }
 
     /// Archivos soltados sobre la ventana: sus rutas, escapadas para el
-    /// shell, van al panel enfocado. Si corre un programa (nvim, claude…) le
-    /// llegan como un pegado, con bracketed paste si lo pidió; si no, se
-    /// agregan al prompt. Mientras haya un pedido de control remoto en espera
+    /// shell, van al panel enfocado. Si corre un programa (nvim, claude…) se
+    /// escriben directo al pty como un pegado (protegido si lo pidió); si no,
+    /// se agregan al prompt. Mientras haya un pedido de control remoto en espera
     /// no se pega nada.
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<PathBuf> =
@@ -656,9 +656,13 @@ impl App {
         let text = dropped_paths_text(&paths);
         let Some(pane) = self.focused_pane() else { return };
         if pane.is_running() || pane.in_alt_screen() {
-            // El panel reenvía este pegado al programa aunque la ventana no
-            // tenga el foco (se suelta desde Finder sin activarla).
-            ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+            // Va directo al pty: así llega aunque la ventana no tenga el
+            // foco (se suelta desde Finder sin activarla).
+            if let Some(shell) = pane.shell.as_mut() {
+                let bracketed = shell.screen.screen().bracketed_paste();
+                shell.write(&crate::pty_input::paste(&text, bracketed));
+                pane.last_key = Some(std::time::Instant::now());
+            }
         } else {
             // En el prompt la ruta va al final de lo escrito: el editor puede
             // no tener el foco de egui en este cuadro y perdería el pegado.
@@ -1484,7 +1488,7 @@ impl App {
         for id in &ids {
             let Some(ti) = self.tab_index(*id) else { continue };
             if let Some(shell) = self.panes.get_mut(&self.tabs[ti].focused).and_then(|p| p.shell.as_mut()) {
-                shell.write(&[0x03]);
+                shell.write(crate::pty_input::INTERRUPT);
             }
         }
         ids.len()
