@@ -1,5 +1,13 @@
 # Novedades de Void
 
+## 0.2.12
+
+- Los comandos que piden contraseña (mongosh, ssh) ya no reciben un Enter de más al pegarlos con un salto al final.
+- Pegar texto copiado en Windows ya no mete Enters dobles, y un pegado no puede ejecutar nada por su cuenta.
+- Tab completa comandos y rutas también en Windows.
+- Si la configuración, la sesión o el historial están dañados, Void guarda una copia y te avisa.
+- Los `cd`, `nvm use` y `git checkout` de los selectores quedan en el historial.
+
 ## 0.2.11
 
 - «Acerca de» renovado: versión y estado de actualización, últimas novedades, créditos y enlaces.
