@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Sense, UiBuilder, vec2};
 
-use crate::app::{App, Overlay, PickerKind};
+use crate::app::{App, Overlay, OrigenComando, PickerKind};
 use crate::icons;
 use crate::model::PaneId;
 use crate::pane_ui::{StatusClick, statusline_click};
@@ -144,12 +144,14 @@ fn apply_dir_pick(app: &mut App, ctx: &egui::Context, path: String, is_dir: bool
     close(app);
     match statusline_click(PickerKind::Dir, picker_running(ctx), is_dir) {
         StatusClick::Picker => {
-            if let Some(p) = app.focused_pane() {
+            if let Some(id) = app.focused_pane_id() {
                 if is_dir {
-                    p.run(&format!("cd {}", shell_quote(&path)));
+                    app.ejecutar(id, OrigenComando::Selector, &format!("cd {}", shell_quote(&path)));
                 } else {
                     let text = if path.contains(' ') { shell_quote(&path) } else { path };
-                    p.input.push_str(&text);
+                    if let Some(p) = app.panes.get_mut(&id) {
+                        p.input.push_str(&text);
+                    }
                     app.cursor_to_end = true;
                 }
             }
@@ -166,8 +168,8 @@ fn apply_node_pick(app: &mut App, ctx: &egui::Context, version: String) {
     close(app);
     match statusline_click(PickerKind::Node, picker_running(ctx), true) {
         StatusClick::Picker => {
-            if let Some(p) = app.focused_pane() {
-                p.run(&format!("nvm use {version}"));
+            if let Some(id) = app.focused_pane_id() {
+                app.ejecutar(id, OrigenComando::Selector, &format!("nvm use {version}"));
             }
         }
         StatusClick::NewTab => {
@@ -179,8 +181,8 @@ fn apply_node_pick(app: &mut App, ctx: &egui::Context, version: String) {
             // `Pane::run` encola el comando si el shell de la pestaña nueva
             // todavía no está listo.
             let pane = app.tabs.get(app.active).map(|t| t.focused);
-            if let Some(p) = pane.and_then(|id| app.panes.get_mut(&id)) {
-                p.run(&format!("nvm use {version}"));
+            if let Some(id) = pane {
+                app.ejecutar(id, OrigenComando::Selector, &format!("nvm use {version}"));
             }
         }
         StatusClick::CopyPath | StatusClick::CheckoutBackground => {}
@@ -192,8 +194,8 @@ fn apply_branch_pick(app: &mut App, ctx: &egui::Context, branch: String) {
     close(app);
     match statusline_click(PickerKind::Branch, picker_running(ctx), true) {
         StatusClick::Picker => {
-            if let Some(p) = app.focused_pane() {
-                p.run(&format!("git checkout {}", shell_quote(&branch)));
+            if let Some(id) = app.focused_pane_id() {
+                app.ejecutar(id, OrigenComando::Selector, &format!("git checkout {}", shell_quote(&branch)));
             }
         }
         StatusClick::CheckoutBackground => {

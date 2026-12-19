@@ -302,8 +302,10 @@ fn main() -> eframe::Result<()> {
                 let first = app.active;
                 for cmds in &run_tabs {
                     app.new_tab(&cc.egui_ctx, None);
-                    if let Some(p) = app.focused_pane() {
-                        p.queued.extend(cmds.iter().cloned());
+                    if let Some(id) = app.focused_pane_id() {
+                        for c in cmds {
+                            app.ejecutar(id, app::OrigenComando::Sistema, c);
+                        }
                     }
                 }
                 app.active = first;

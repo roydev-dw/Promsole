@@ -178,6 +178,32 @@ pub fn action_name(act: Action) -> &'static str {
         .unwrap_or("")
 }
 
+/// Quién pidió ejecutar un comando en un panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrigenComando {
+    Usuario,
+    Ctl,
+    Levantar,
+    Selector,
+    Sistema,
+}
+
+/// Qué efectos secundarios tiene ejecutar un comando según su origen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Politica {
+    pub historial: bool,
+    pub comando_de_inicio: bool,
+}
+
+pub fn politica(origen: OrigenComando) -> Politica {
+    let (historial, comando_de_inicio) = match origen {
+        OrigenComando::Usuario | OrigenComando::Selector => (true, false),
+        OrigenComando::Ctl | OrigenComando::Levantar => (true, true),
+        OrigenComando::Sistema => (false, false),
+    };
+    Politica { historial, comando_de_inicio }
+}
+
 #[derive(PartialEq, Clone)]
 pub enum Overlay {
     None,
@@ -525,9 +551,9 @@ impl App {
         if app.settings.restore_session {
             app.closed_tabs = crate::closed_tabs::load();
         }
-        if let Some(p) = app.focused_pane() {
+        if let Some(id) = app.focused_pane_id() {
             for c in run_cmds {
-                p.queued.push_back(c.clone());
+                app.ejecutar(id, OrigenComando::Sistema, c.as_str());
             }
         }
         app
@@ -576,8 +602,8 @@ impl App {
         match crate::updates::detect_method().command() {
             Some(cmd) => {
                 self.new_tab(ctx, None);
-                if let Some(p) = self.focused_pane() {
-                    p.queued.push_back(cmd.to_string());
+                if let Some(id) = self.focused_pane_id() {
+                    self.ejecutar(id, OrigenComando::Sistema, cmd);
                 }
                 self.updates.update_started = true;
                 self.updates.watching = true;
@@ -905,18 +931,20 @@ impl App {
                 let id = self.spawn_pane(pane, ctx);
                 // Después de spawnear, manejar el comando que estaba corriendo al cerrar
                 if let Some(cmd) = running_cmd {
-                    if let Some(pane) = self.panes.get_mut(&id) {
+                    if self.panes.contains_key(&id) {
                         // Usar la función resume_command para decidir qué hacer
                         let resume =
                             crate::model::resume_command(&cmd, self.settings.resume_claude);
                         match resume {
                             Some(rcmd) => {
-                                // Auto-relanzar: encolar para que se ejecute cuando el shell esté listo
-                                pane.queued.push_back(rcmd);
+                                // Auto-relanzar: el shell recién creado no está listo y `run` lo encola
+                                self.ejecutar(id, OrigenComando::Sistema, &rcmd);
                             }
                             None => {
                                 // Aviso genérico: guardar en resume_notice para mostrar en UI
-                                pane.resume_notice = Some(cmd);
+                                if let Some(pane) = self.panes.get_mut(&id) {
+                                    pane.resume_notice = Some(cmd);
+                                }
                             }
                         }
                     }
@@ -1469,12 +1497,8 @@ impl App {
         for id in &ids {
             let Some(ti) = self.tab_index(*id) else { continue };
             let Some(cmd) = self.effective_start(ti) else { continue };
-            self.remember_start_command(ti, &cmd);
             let pid = self.tabs[ti].focused;
-            self.record_history(pid, &cmd);
-            if let Some(p) = self.panes.get_mut(&pid) {
-                p.run(&cmd);
-            }
+            self.ejecutar(pid, OrigenComando::Levantar, &cmd);
         }
         if !ids.is_empty() {
             self.dirty = true;
@@ -1767,24 +1791,16 @@ impl App {
                     }
                 }
                 if let Some(cmd) = run {
-                    self.remember_start_command(ti, &cmd);
                     let pid = self.tabs[ti].focused;
-                    self.record_history(pid, &cmd);
-                    if let Some(p) = self.panes.get_mut(&pid) {
-                        p.run(&cmd);
-                    }
+                    self.ejecutar(pid, OrigenComando::Ctl, &cmd);
                 }
                 self.dirty = true;
                 proto::ok(json!({ "tab": id }))
             }
             Request::Run { tab, command } => {
                 let Some(ti) = self.tab_index(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
-                self.remember_start_command(ti, &command);
                 let pid = self.tabs[ti].focused;
-                self.record_history(pid, &command);
-                if let Some(p) = self.panes.get_mut(&pid) {
-                    p.run(&command);
-                }
+                self.ejecutar(pid, OrigenComando::Ctl, &command);
                 self.dirty = true;
                 proto::ok(json!({}))
             }
@@ -2291,6 +2307,28 @@ impl App {
     pub fn save_settings(&mut self) {
         if !self.readonly {
             save_json(&settings_path(), &self.settings);
+        }
+    }
+
+    pub fn focused_pane_id(&self) -> Option<PaneId> {
+        self.tabs.get(self.active).map(|t| t.focused)
+    }
+
+    /// Única vía para mandar un comando a un panel: la política del origen
+    /// decide si queda en el historial y como comando de inicio de su pestaña;
+    /// `Pane::run` lo encola si el shell aún no está listo.
+    pub fn ejecutar(&mut self, pane: PaneId, origen: OrigenComando, comando: &str) {
+        let pol = politica(origen);
+        if pol.comando_de_inicio {
+            if let Some(ti) = self.tab_of_pane(pane) {
+                self.remember_start_command(ti, comando);
+            }
+        }
+        if pol.historial {
+            self.record_history(pane, comando);
+        }
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.run(comando);
         }
     }
 
@@ -3143,5 +3181,20 @@ mod tests_drop {
         assert_eq!(dropped_paths_text(&[p("/tmp/it's (1)&$x")]), "/tmp/it\\'s\\ \\(1\\)\\&\\$x ");
         assert_eq!(dropped_paths_text(&[p("/tmp/~a~")]), "/tmp/~a~ ");
         assert_eq!(dropped_paths_text(&[p("/tmp/a\nb'c")]), "'/tmp/a\nb'\\''c' ");
+    }
+}
+
+#[cfg(test)]
+mod tests_politica {
+    use super::{OrigenComando::*, Politica, politica};
+
+    #[test]
+    fn tabla_de_politica_por_origen() {
+        let p = |historial, comando_de_inicio| Politica { historial, comando_de_inicio };
+        assert_eq!(politica(Usuario), p(true, false));
+        assert_eq!(politica(Ctl), p(true, true));
+        assert_eq!(politica(Levantar), p(true, true));
+        assert_eq!(politica(Selector), p(true, false));
+        assert_eq!(politica(Sistema), p(false, false));
     }
 }

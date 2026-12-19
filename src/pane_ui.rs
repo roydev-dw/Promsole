@@ -11,7 +11,7 @@ use egui::{
     Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
 
-use crate::app::{Action, App, Overlay, PickerKind, short_path};
+use crate::app::{Action, App, Overlay, OrigenComando, PickerKind, short_path};
 use crate::code_regions;
 use crate::context;
 use crate::icons;
@@ -3246,8 +3246,7 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
             }
             BlockEvent::Rerun(i) => {
                 if let Some(cmd) = pane.blocks.get(i).map(|b| b.command.clone()) {
-                    pane.run(&cmd);
-                    app.record_history(id, &cmd);
+                    app.ejecutar(id, OrigenComando::Usuario, &cmd);
                 }
             }
             BlockEvent::ClosePane => {
@@ -3301,12 +3300,12 @@ pub fn show_pane(app: &mut App, ui: &mut egui::Ui, id: PaneId, rect: Rect) {
         }
     }
     if let Some((rerun, cmd)) = notice_action {
-        if let Some(pane) = app.panes.get_mut(&id) {
+        let rerun_cmd = app.panes.get_mut(&id).and_then(|pane| {
             pane.resume_notice = None;
-            if rerun {
-                pane.run(&cmd);
-                app.record_history(id, &cmd);
-            }
+            rerun.then_some(cmd)
+        });
+        if let Some(cmd) = rerun_cmd {
+            app.ejecutar(id, OrigenComando::Usuario, &cmd);
         }
     }
 
@@ -4284,10 +4283,8 @@ fn input_area(
             app.do_action(Action::ClearBlocks, &ctx);
         }
         if let Some(cmd) = run {
-            let p = app.panes.get_mut(&id).unwrap();
-            p.input.clear();
-            p.run(&cmd);
-            app.record_history(id, &cmd);
+            app.panes.get_mut(&id).unwrap().input.clear();
+            app.ejecutar(id, OrigenComando::Usuario, &cmd);
             app.overlay = Overlay::None;
         }
     }

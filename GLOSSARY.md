@@ -15,3 +15,11 @@ _Evitar_: paste seguro, modo pegado
 **Ciclo de vida del comando**:
 Lo que le pasa a un comando desde que empieza hasta que termina: si sigue activo, si te necesita y si su bloque queda guardado o no deja rastro.
 _Evitar_: estado del shell, fase del proceso
+
+**Comando de inicio**:
+El comando que levanta una pestaña de un workspace; se guarda en la pestaña y «Levantar» lo vuelve a ejecutar.
+_Evitar_: comando de arranque, script de la pestaña
+
+**Origen del comando**:
+Quién pidió ejecutar un comando: el usuario, ctl, «Levantar», un selector de la statusline o Void mismo. Decide si el comando queda en el historial y si pasa a ser el comando de inicio.
+_Evitar_: fuente del comando, disparador
