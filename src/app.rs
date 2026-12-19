@@ -1112,19 +1112,30 @@ impl App {
     }
 
     pub fn close_tab(&mut self, index: usize, ctx: &egui::Context) {
-        self.close_tab_inner(index, ctx, false);
+        self.close_tab_inner(index, ctx, false, false);
     }
 
-    /// Cierra una pestaña. `por_salida` indica que el intérprete de su único
+    /// Cierre pedido por ctl: igual que el de la interfaz pero sin quitarle
+    /// el foco de teclado al usuario.
+    fn close_tab_por_ctl(&mut self, index: usize, ctx: &egui::Context) {
+        self.close_tab_inner(index, ctx, false, true);
+    }
+
+    /// Cierra una pestaña con toda su limpieza (workspaces, pendientes, marcas,
+    /// paneles). `por_salida` indica que el intérprete de su único
     /// panel terminó: en ese caso no se abre una pestaña nueva al quedar vacía,
     /// se cierra la ventana (y se guarda la sesión vacía antes).
-    fn close_tab_inner(&mut self, index: usize, ctx: &egui::Context, por_salida: bool) {
+    /// `mantener_foco` deja `focus_input` como estaba.
+    fn close_tab_inner(&mut self, index: usize, ctx: &egui::Context, por_salida: bool, mantener_foco: bool) {
         if index >= self.tabs.len() {
             return;
         }
         self.tab_drag = None;
         let tab = self.tabs.remove(index);
         self.workspaces = crate::workspaces::remove_tab(&self.workspaces, tab.id);
+        self.pending_workspaces.retain(|_, v| *v != tab.id);
+        self.finish_marks.remove(&tab.id);
+        self.needs_you.remove(&tab.id);
         // Una pestaña cerrada por `exit` no se ofrece en "reabrir sesión".
         if !por_salida {
             self.record_closed(&tab);
@@ -1134,7 +1145,9 @@ impl App {
         for l in leaves {
             self.panes.remove(&l);
         }
-        self.focus_input = true;
+        if !mantener_foco {
+            self.focus_input = true;
+        }
         self.dirty = true;
         if self.tabs.is_empty() {
             if por_salida {
@@ -1146,8 +1159,8 @@ impl App {
                 self.new_tab(ctx, None);
                 self.active = 0;
             }
-        } else if self.active >= self.tabs.len() || self.active > index {
-            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
+        } else {
+            self.active = activa_tras_cerrar(self.active, index, self.tabs.len());
         }
     }
 
@@ -1173,19 +1186,21 @@ impl App {
         let mut leaves = Vec::new();
         self.tabs[ti].root.leaves(&mut leaves);
         if leaves.len() <= 1 {
-            self.close_tab_inner(ti, ctx, por_salida);
+            self.close_tab_inner(ti, ctx, por_salida, false);
             return;
         }
-        let Some(pos) = leaves.iter().position(|&l| l == pid) else {
+        if !leaves.contains(&pid) {
             return;
-        };
+        }
         if !self.tabs[ti].root.remove(pid) {
             return;
         }
         self.panes.remove(&pid);
         let mut after = Vec::new();
         self.tabs[ti].root.leaves(&mut after);
-        self.tabs[ti].focused = after[pos.min(after.len() - 1)];
+        if let Some(f) = foco_tras_cerrar_panel(&leaves, pid, &after) {
+            self.tabs[ti].focused = f;
+        }
         self.focus_input = true;
         self.dirty = true;
     }
@@ -1905,17 +1920,7 @@ impl App {
             }
             Request::Close { tab } => {
                 let Some(index) = self.tab_index(tab) else { return proto::err(&format!("No existe la pestaña {tab}")) };
-                // `close_tab` mueve `active`: lo restauramos por id para no
-                // sacar al usuario de su pestaña.
-                let active_id = self.tabs.get(self.active).map(|t| t.id);
-                let focus_input = self.focus_input;
-                self.close_tab(index, ctx);
-                self.pending_workspaces.retain(|_, v| *v != tab);
-                if let Some(i) = active_id.and_then(|id| self.tab_index(id)) {
-                    self.active = i;
-                    self.focus_input = focus_input;
-                }
-                self.dirty = true;
+                self.close_tab_por_ctl(index, ctx);
                 proto::ok(json!({}))
             }
         }
@@ -3208,6 +3213,59 @@ fn drop_hint(th: &Theme, ctx: &egui::Context) {
         egui::FontId::proportional(18.0),
         th.foreground,
     );
+}
+
+/// Índice de la pestaña activa tras cerrar la de índice `cerrada`; `quedan` (> 0)
+/// es la cantidad de pestañas que quedan. Cerrar una anterior baja el índice, una
+/// posterior no lo cambia, y cerrar la activa deja el mismo índice (la siguiente
+/// ocupa su lugar) salvo que fuera la última.
+fn activa_tras_cerrar(activa: usize, cerrada: usize, quedan: usize) -> usize {
+    let tope = quedan.saturating_sub(1);
+    if activa > cerrada { (activa - 1).min(tope) } else { activa.min(tope) }
+}
+
+/// Panel con foco tras cerrar `cerrado`: el que ocupa su posición o el último.
+/// `None` si no quedan paneles o `cerrado` no estaba en `antes`.
+fn foco_tras_cerrar_panel(antes: &[PaneId], cerrado: PaneId, despues: &[PaneId]) -> Option<PaneId> {
+    let pos = antes.iter().position(|&p| p == cerrado)?;
+    despues.get(pos).or(despues.last()).copied()
+}
+
+#[cfg(test)]
+mod tests_cierre {
+    use super::{activa_tras_cerrar, foco_tras_cerrar_panel};
+
+    #[test]
+    fn activa_segun_la_cerrada() {
+        // 4 pestañas, activa = 2, queda 3
+        assert_eq!(activa_tras_cerrar(2, 0, 3), 1); // anterior: baja
+        assert_eq!(activa_tras_cerrar(2, 3, 3), 2); // posterior: igual
+        assert_eq!(activa_tras_cerrar(2, 2, 3), 2); // la activa: la siguiente ocupa su lugar
+        assert_eq!(activa_tras_cerrar(3, 3, 3), 2); // la activa era la última
+        assert_eq!(activa_tras_cerrar(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn cerrar_otra_pestana_conserva_la_activa_por_id() {
+        for activa in 0..5 {
+            for cerrada in (0..5).filter(|&c| c != activa) {
+                let mut ids: Vec<u64> = (10..15).collect();
+                let id_activa = ids[activa];
+                ids.remove(cerrada);
+                let nueva = activa_tras_cerrar(activa, cerrada, ids.len());
+                assert_eq!(ids[nueva], id_activa, "activa={activa} cerrada={cerrada}");
+            }
+        }
+    }
+
+    #[test]
+    fn foco_al_cerrar_panel() {
+        assert_eq!(foco_tras_cerrar_panel(&[1, 2, 3], 2, &[1, 3]), Some(3)); // ocupa su lugar
+        assert_eq!(foco_tras_cerrar_panel(&[1, 2, 3], 3, &[1, 2]), Some(2)); // era el último
+        assert_eq!(foco_tras_cerrar_panel(&[1, 2, 3], 1, &[2, 3]), Some(2));
+        assert_eq!(foco_tras_cerrar_panel(&[1], 1, &[]), None); // sin paneles
+        assert_eq!(foco_tras_cerrar_panel(&[1, 2], 9, &[1, 2]), None); // no estaba
+    }
 }
 
 #[cfg(all(test, unix))]

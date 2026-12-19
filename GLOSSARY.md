@@ -16,6 +16,10 @@ _Evitar_: paste seguro, modo pegado
 Lo que le pasa a un comando desde que empieza hasta que termina: si sigue activo, si te necesita y si su bloque queda guardado o no deja rastro.
 _Evitar_: estado del shell, fase del proceso
 
+**Pestaña activa**:
+La pestaña que se ve y recibe el teclado. Cerrar otra pestaña no la cambia.
+_Evitar_: pestaña seleccionada, pestaña actual
+
 **Comando de inicio**:
 El comando que levanta una pestaña de un workspace; se guarda en la pestaña y «Levantar» lo vuelve a ejecutar.
 _Evitar_: comando de arranque, script de la pestaña
