@@ -188,6 +188,42 @@ fn counts_as_activity(now: Instant, last_key: Option<Instant>) -> bool {
     last_key.is_none_or(|k| now.saturating_duration_since(k) >= ECHO_WINDOW)
 }
 
+/// Lo que cambió al aplicar los marcadores de un frame.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MarkersApplied {
+    /// Algo que conviene guardar en la sesión.
+    pub changed: bool,
+    /// Cambió la carpeta de trabajo.
+    pub cwd_changed: bool,
+    /// Terminó al menos un comando.
+    pub command_ended: bool,
+}
+
+/// Un programa de pantalla alternativa (vim, claude, htop…) que no dejó salida
+/// normal no deja rastro: ni se guarda al terminar ni se persiste (estilo iTerm).
+fn fullscreen_sin_rastro(used_alt: bool, normal_empty: bool) -> bool {
+    used_alt && normal_empty
+}
+
+/// Tiempo sin salida tras el cual un comando sin progreso informado deja de
+/// verse «trabajando» (un servidor quieto, o Claude esperando tu mensaje).
+pub const ACTIVITY_WINDOW: Duration = Duration::from_secs(2);
+
+impl Pane {
+    /// El comando en curso pidió tu atención (progreso en pausa, OSC 9;4).
+    pub fn needs_you(&self) -> bool {
+        self.running.as_ref().is_some_and(|b| matches!(b.progress, Some(crate::term::Progress::Paused(_))))
+    }
+
+    /// El comando en curso sacó salida dentro de `ACTIVITY_WINDOW`.
+    pub fn recently_active(&self, now: Instant) -> bool {
+        self.running
+            .as_ref()
+            .and_then(|b| b.last_output)
+            .is_some_and(|t| now.saturating_duration_since(t) < ACTIVITY_WINDOW)
+    }
+}
+
 impl Pane {
     pub fn new(id: PaneId, cwd: PathBuf) -> Self {
         Self {
@@ -340,18 +376,15 @@ impl Pane {
         shell.write(&crate::pty_input::command(command));
     }
 
-    /// Handle everything the shell sent since the last frame. Returns true when
-    /// something changed that should be saved.
-    pub fn pump(&mut self, deadline: std::time::Instant) -> bool {
-        let Some(shell) = self.shell.as_mut() else {
-            return false;
-        };
-        if !shell.poll(deadline) {
-            return false;
-        }
-        let markers = std::mem::take(&mut shell.stream.markers);
-        let mut changed = false;
-        let mut cwd_changed = false;
+    /// Máquina de estados del ciclo de vida del comando: aplica los marcadores
+    /// del shell (y la salida de los comandos terminados, en orden) sin
+    /// necesitar un pty real.
+    pub fn apply_markers(
+        &mut self,
+        markers: Vec<crate::term::Marker>,
+        finished: &mut VecDeque<OutputBuffer>,
+    ) -> MarkersApplied {
+        let mut applied = MarkersApplied::default();
         for m in markers {
             use crate::term::Marker::*;
             match m {
@@ -378,8 +411,8 @@ impl Pane {
                     }
                 }
                 CommandEnd(code) => {
-                    let out = shell.stream.finished.pop_front().unwrap_or_default();
-                    shell.stream.reset_mouse();
+                    let out = finished.pop_front().unwrap_or_default();
+                    applied.command_ended = true;
                     // Lo último que sacó el comando (p. ej. EADDRINUSE) llega junto al fin.
                     self.server.scan(out.version, out.dropped_lines(), out.lines.len(), |i| line_string(&out.lines[i]));
                     self.server.end_command();
@@ -398,9 +431,9 @@ impl Pane {
                         // y no dejó salida en pantalla normal, no guardamos el bloque
                         // (comportamiento estilo iTerm: no queda rastro).
                         let normal_empty = b.output.plain_text().trim().is_empty();
-                        if !b.discard && !(b.used_alt && normal_empty) {
+                        if !b.discard && !fullscreen_sin_rastro(b.used_alt, normal_empty) {
                             self.blocks.push(b);
-                            changed = true;
+                            applied.changed = true;
                         }
                         self.scroll_to_bottom = true;
                     }
@@ -410,8 +443,8 @@ impl Pane {
                     let p = PathBuf::from(p);
                     if p != self.cwd {
                         self.cwd = p;
-                        cwd_changed = true;
-                        changed = true;
+                        applied.cwd_changed = true;
+                        applied.changed = true;
                     }
                 }
                 GitBranch(b) => {
@@ -436,6 +469,32 @@ impl Pane {
                     }
                 }
             }
+        }
+        applied
+    }
+
+    /// Handle everything the shell sent since the last frame. Returns true when
+    /// something changed that should be saved.
+    pub fn pump(&mut self, deadline: std::time::Instant) -> bool {
+        let Some(shell) = self.shell.as_mut() else {
+            return false;
+        };
+        if !shell.poll(deadline) {
+            return false;
+        }
+        let markers = std::mem::take(&mut shell.stream.markers);
+        let mut finished = std::mem::take(&mut shell.stream.finished);
+        let applied = self.apply_markers(markers, &mut finished);
+        let mut changed = applied.changed;
+        let cwd_changed = applied.cwd_changed;
+        let Some(shell) = self.shell.as_mut() else {
+            return changed;
+        };
+        shell.stream.finished = finished;
+        // El parser ya procesó todos los bytes antes de los marcadores: soltar el
+        // ratón una vez al final equivale a hacerlo en cada fin de comando.
+        if applied.command_ended {
+            shell.stream.reset_mouse();
         }
         if self.running.is_some() {
             if let Some(cur) = shell.stream.current.as_ref() {
@@ -476,10 +535,8 @@ impl Pane {
         let mut blocks: Vec<SavedBlock> = self.blocks[start..]
             .iter()
             .filter(|b| {
-                // No persistir bloques que usaron pantalla alternativa y no tienen
-                // salida en pantalla normal (mismo criterio que al terminar el bloque).
-                let normal_empty = b.output.plain_text().trim().is_empty();
-                !(b.used_alt && normal_empty)
+                // Mismo criterio que al terminar el bloque.
+                !fullscreen_sin_rastro(b.used_alt, b.output.plain_text().trim().is_empty())
             })
             .map(|b| b.to_saved())
             .collect();
@@ -526,7 +583,7 @@ impl Pane {
                     .output
                     .iter()
                     .all(|line| line.iter().all(|run| run.t.trim().is_empty()));
-                if b.used_alt && normal_empty {
+                if fullscreen_sin_rastro(b.used_alt, normal_empty) {
                     let cmd = first_token(&b.command);
                     if INTERACTIVE.contains(&cmd) {
                         return false;
@@ -1530,24 +1587,115 @@ mod tests {
 
     #[test]
     fn block_used_alt_empty_normal_is_dropped_on_finish() {
-        // Simula un bloque que usó pantalla alternativa y terminó sin salida normal.
+        // Bloque que usó pantalla alternativa y terminó sin salida normal: no se
+        // persiste (to_saved) ni se guarda al terminar (apply_markers).
         let mut p = Pane::new(1, PathBuf::from("/tmp"));
         let mut b = Block::new("claude".into(), "/tmp".into(), String::new());
         b.used_alt = true;
         b.exit_code = Some(0);
         b.finished = Some(Local::now());
-        // output está vacío (plain_text().trim().is_empty() == true)
         p.blocks.push(b);
         assert_eq!(p.blocks.len(), 1);
-        // Ahora simula que el bloque termina y se procesa en pump()
-        // (el bloque ya está en blocks, pero la lógica de filtrado está en CommandEnd)
-        // Test directo: to_saved no debe persistir bloques used_alt + vacíos
         let saved = p.to_saved();
         assert_eq!(
             saved.blocks.len(),
             0,
             "bloque used_alt + vacío no debe persistirse"
         );
+    }
+
+    fn aplicar(p: &mut Pane, markers: Vec<crate::term::Marker>, salidas: Vec<OutputBuffer>) -> MarkersApplied {
+        p.apply_markers(markers, &mut VecDeque::from(salidas))
+    }
+
+    fn salida(texto: &str) -> OutputBuffer {
+        OutputBuffer::from_runs(&[vec![Run { t: texto.into(), s: Default::default() }]])
+    }
+
+    #[test]
+    fn command_start_sin_bloque_en_curso_crea_uno() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        aplicar(&mut p, vec![CommandStart], vec![]);
+        let b = p.running.as_ref().expect("debe haber un bloque en curso");
+        assert!(b.command.is_empty());
+        assert_eq!(b.cwd, "/tmp");
+    }
+
+    #[test]
+    fn apply_markers_pantalla_alternativa_vacia_se_descarta_pero_notifica() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        let r = aplicar(&mut p, vec![CommandStart, AltScreen(true), CommandEnd(0)], vec![OutputBuffer::new()]);
+        assert!(p.blocks.is_empty());
+        assert!(p.running.is_none());
+        assert!(!r.changed && r.command_ended);
+        assert_eq!(p.completions.len(), 1);
+        assert!(p.completions[0].used_alt_screen);
+    }
+
+    #[test]
+    fn apply_markers_con_salida_normal_guarda_con_codigo_de_salida() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        let r = aplicar(&mut p, vec![CommandStart, AltScreen(true), CommandEnd(3)], vec![salida("adiós")]);
+        assert!(r.changed);
+        assert_eq!(p.blocks.len(), 1);
+        assert_eq!(p.blocks[0].exit_code, Some(3));
+        assert!(p.blocks[0].finished.is_some());
+        assert_eq!(p.completions[0].exit_code, 3);
+    }
+
+    #[test]
+    fn apply_markers_bloque_clear_no_se_guarda() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        let mut b = Block::new("clear".into(), "/tmp".into(), String::new());
+        b.discard = true;
+        p.running = Some(b);
+        aplicar(&mut p, vec![CommandStart, CommandEnd(0)], vec![salida("x")]);
+        assert!(p.blocks.is_empty());
+        assert_eq!(p.completions.len(), 1);
+    }
+
+    #[test]
+    fn apply_markers_comando_encolado_corrige_rama_y_carpeta_en_command_start() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        // `run` creó el bloque con la rama y carpeta del comando anterior.
+        p.running = Some(Block::new("ls".into(), "/tmp".into(), "vieja".into()));
+        aplicar(&mut p, vec![GitBranch("main".into()), Cwd("/srv".into())], vec![]);
+        let b = p.running.as_ref().unwrap();
+        assert_eq!((b.git_branch.as_str(), b.cwd.as_str()), ("vieja", "/tmp"));
+        aplicar(&mut p, vec![CommandStart], vec![]);
+        let b = p.running.as_ref().unwrap();
+        assert_eq!((b.git_branch.as_str(), b.cwd.as_str()), ("main", "/srv"));
+    }
+
+    #[test]
+    fn apply_markers_cwd_distinto_marca_el_cambio() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        let r = aplicar(&mut p, vec![Cwd("/tmp".into())], vec![]);
+        assert!(!r.cwd_changed && !r.changed);
+        let r = aplicar(&mut p, vec![Cwd("/otra".into())], vec![]);
+        assert!(r.cwd_changed && r.changed);
+        assert_eq!(p.cwd, PathBuf::from("/otra"));
+    }
+
+    #[test]
+    fn needs_you_y_recently_active() {
+        use crate::term::Marker::*;
+        let mut p = Pane::new(1, PathBuf::from("/tmp"));
+        assert!(!p.needs_you() && !p.recently_active(Instant::now()));
+        aplicar(&mut p, vec![CommandStart, Progress(Some(crate::term::Progress::Paused(100)))], vec![]);
+        assert!(p.needs_you());
+        aplicar(&mut p, vec![Progress(Some(crate::term::Progress::Normal(50)))], vec![]);
+        assert!(!p.needs_you());
+        let t0 = Instant::now();
+        p.running.as_mut().unwrap().last_output = Some(t0);
+        assert!(p.recently_active(t0 + ACTIVITY_WINDOW - Duration::from_millis(1)));
+        assert!(!p.recently_active(t0 + ACTIVITY_WINDOW));
     }
 
     #[test]

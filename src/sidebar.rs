@@ -129,10 +129,6 @@ enum Bar {
     Indeterminate,
 }
 
-/// Tiempo sin salida tras el cual un comando sin progreso informado deja de
-/// verse «trabajando» (un servidor quieto, o Claude esperando tu mensaje).
-const ACTIVITY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// `None` si no hay comando en curso. El progreso informado (OSC 9;4) manda;
 /// sin él, barra indeterminada solo mientras el comando saca salida.
 fn bar_for(running: bool, progress: Option<crate::term::Progress>, active: bool) -> Option<Bar> {
@@ -350,8 +346,7 @@ fn build_rows(app: &App, ctx: &egui::Context, items: Vec<Item>, filter: &str) ->
             } else {
                 pane.and_then(|p| {
                     let b = p.running.as_ref();
-                    let active = b.and_then(|b| b.last_output).is_some_and(|t| t.elapsed() < ACTIVITY_WINDOW);
-                    bar_for(p.is_running(), b.and_then(|b| b.progress), active)
+                    bar_for(p.is_running(), b.and_then(|b| b.progress), p.recently_active(std::time::Instant::now()))
                 })
             };
             let states = item.workspace.map(|wi| app.workspace_tab_states(wi)).unwrap_or_default();

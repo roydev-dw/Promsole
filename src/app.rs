@@ -1504,7 +1504,7 @@ impl App {
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
         leaves.iter().any(|id| {
-            self.panes.get(id).and_then(|p| p.running.as_ref()).is_some_and(|b| matches!(b.progress, Some(crate::term::Progress::Paused(_))))
+            self.panes.get(id).is_some_and(|p| p.needs_you())
         })
     }
 

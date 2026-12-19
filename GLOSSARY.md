@@ -11,3 +11,7 @@ _Evitar_: celda, entrada de historial
 **Pegado protegido**:
 Modo en que el programa pide recibir el texto pegado marcado como pegado (bracketed paste), para distinguirlo de lo tecleado.
 _Evitar_: paste seguro, modo pegado
+
+**Ciclo de vida del comando**:
+Lo que le pasa a un comando desde que empieza hasta que termina: si sigue activo, si te necesita y si su bloque queda guardado o no deja rastro.
+_Evitar_: estado del shell, fase del proceso
