@@ -1300,6 +1300,34 @@ pub fn load_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
         .unwrap_or_default()
 }
 
+/// Resultado de `cargar_json`: el valor y, si el archivo estaba dañado,
+/// la ruta de la copia de rescate.
+pub struct Cargado<T> {
+    pub valor: T,
+    pub copia: Option<PathBuf>,
+}
+
+/// Como `load_json`, pero si el archivo existe y no se puede leer o parsear
+/// guarda una copia en `<nombre>.danado` antes de que el próximo guardado
+/// lo sobrescriba.
+pub fn cargar_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Cargado<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Cargado { valor: T::default(), copia: None };
+        }
+        Err(_) => Vec::new(),
+    };
+    if let Ok(valor) = serde_json::from_slice(&bytes) {
+        return Cargado { valor, copia: None };
+    }
+    let mut nombre = path.file_name().unwrap_or_default().to_os_string();
+    nombre.push(".danado");
+    let destino = path.with_file_name(nombre);
+    let copia = std::fs::copy(path, &destino).ok().map(|_| destino);
+    Cargado { valor: T::default(), copia }
+}
+
 /// Write atomically (temp file + rename) so a crash never leaves half a file.
 pub fn save_json<T: Serialize>(path: &Path, value: &T) {
     if let Some(dir) = path.parent() {
@@ -1316,6 +1344,53 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) {
 
 #[cfg(test)]
 mod tests {
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    struct Prueba {
+        #[serde(default)]
+        n: u32,
+    }
+
+    /// Directorio temporal propio de cada prueba (se pueden ejecutar en paralelo).
+    fn tmp(nombre: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("void-rift_model_{nombre}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn cargar_json_sin_archivo_da_default_sin_copia() {
+        let d = tmp("falta");
+        let c = super::cargar_json::<Prueba>(&d.join("a.json"));
+        assert_eq!(c.valor, Prueba::default());
+        assert!(c.copia.is_none());
+    }
+
+    #[test]
+    fn cargar_json_valido_da_el_valor_sin_copia() {
+        let d = tmp("valido");
+        std::fs::write(d.join("a.json"), br#"{"n": 7}"#).unwrap();
+        let c = super::cargar_json::<Prueba>(&d.join("a.json"));
+        assert_eq!(c.valor, Prueba { n: 7 });
+        assert!(c.copia.is_none());
+        assert!(!d.join("a.json.danado").exists());
+    }
+
+    #[test]
+    fn cargar_json_danado_o_vacio_guarda_copia_y_deja_el_original() {
+        for (nombre, bytes) in [("roto", &b"{roto"[..]), ("vacio", &b""[..])] {
+            let d = tmp(nombre);
+            let ruta = d.join("a.json");
+            std::fs::write(&ruta, bytes).unwrap();
+            std::fs::write(d.join("a.json.danado"), b"copia vieja").unwrap();
+            let c = super::cargar_json::<Prueba>(&ruta);
+            assert_eq!(c.valor, Prueba::default());
+            assert_eq!(c.copia, Some(d.join("a.json.danado")));
+            assert_eq!(std::fs::read(d.join("a.json.danado")).unwrap(), bytes);
+            assert_eq!(std::fs::read(&ruta).unwrap(), bytes);
+        }
+    }
+
     #[test]
     fn detecta_comandos_clear() {
         use super::is_clear_command as c;

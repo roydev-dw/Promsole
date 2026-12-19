@@ -411,6 +411,49 @@ pub struct App {
 /// Tiempo máximo por cuadro dedicado a procesar salida de todos los paneles.
 const PUMP_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
 
+/// Carga un JSON; fuera del modo solo lectura, deja una copia de rescate si estaba dañado.
+fn cargar_o_rescatar<T: for<'de> serde::Deserialize<'de> + Default>(
+    ruta: &std::path::Path,
+    readonly: bool,
+    copias: &mut Vec<PathBuf>,
+) -> T {
+    if readonly {
+        return load_json(ruta);
+    }
+    let c = cargar_json(ruta);
+    copias.extend(c.copia);
+    c.valor
+}
+
+/// Una sola notificación del sistema que nombra los archivos rescatados.
+fn avisar_copias(copias: &[PathBuf]) {
+    let nombres = |sufijo: &str| -> Vec<String> {
+        copias
+            .iter()
+            .filter_map(|c| c.file_name())
+            .map(|n| n.to_string_lossy().trim_end_matches(".danado").to_string() + sufijo)
+            .collect()
+    };
+    if copias.is_empty() {
+        return;
+    }
+    let (originales, rescates) = (nombres(""), nombres(".danado"));
+    let (title, estado) = if copias.len() == 1 && originales[0] == "settings.json" {
+        ("Void no pudo leer tu configuración", "estaba dañado")
+    } else {
+        ("Void no pudo leer algunos archivos", "estaban dañados")
+    };
+    crate::notify::send_system_notification(&crate::notify::NotificationContent {
+        title: title.to_string(),
+        body: format!(
+            "{} {estado}. Guardé una copia en {} y abrí con los valores por defecto.",
+            originales.join(", "),
+            rescates.join(", ")
+        ),
+        sound: "Basso",
+    });
+}
+
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -424,8 +467,9 @@ impl App {
         let screenshot_on = screenshot.is_some();
         // Una captura nunca debe disparar notificaciones del sistema.
         crate::notify::set_capture_mode(screenshot_on);
-        let settings: Settings = load_json(&settings_path());
-        let mut history: History = load_json(&history_path());
+        let mut copias: Vec<PathBuf> = Vec::new();
+        let settings: Settings = cargar_o_rescatar(&settings_path(), readonly, &mut copias);
+        let mut history: History = cargar_o_rescatar(&history_path(), readonly, &mut copias);
         let history_dirty = if settings.import_shell_history && !history.imported_shell_history {
             history.import_shell_history();
             true
@@ -535,7 +579,8 @@ impl App {
             &app.settings.quake_hotkey,
             app.settings.quake_enabled,
         );
-        let session: SavedSession = load_json(&session_path());
+        let session: SavedSession = cargar_o_rescatar(&session_path(), readonly, &mut copias);
+        avisar_copias(&copias);
         if app.settings.restore_session && !session.tabs.is_empty() {
             for t in &session.tabs {
                 app.restore_tab(t, &cc.egui_ctx);

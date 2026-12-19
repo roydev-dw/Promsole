@@ -31,3 +31,7 @@ _Evitar_: autocompletar, sugerencias
 **Formulario flotante**:
 Ventana pequeña con un solo campo para renombrar una pestaña o un workspace, o para fijar el comando de inicio.
 _Evitar_: diálogo, modal
+
+**Copia de rescate**:
+Lo que Void guarda cuando un archivo de configuración, sesión o historial está dañado, antes de abrir con valores por defecto.
+_Evitar_: backup, archivo de respaldo
