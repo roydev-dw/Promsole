@@ -7,6 +7,7 @@ mod app;
 mod boxdraw;
 mod approval_ui;
 mod code_regions;
+mod completado;
 mod config_io;
 mod closed_tabs;
 mod cmdcheck;

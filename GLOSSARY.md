@@ -23,3 +23,11 @@ _Evitar_: comando de arranque, script de la pestaña
 **Origen del comando**:
 Quién pidió ejecutar un comando: el usuario, ctl, «Levantar», un selector de la statusline o Void mismo. Decide si el comando queda en el historial y si pasa a ser el comando de inicio.
 _Evitar_: fuente del comando, disparador
+
+**Autocompletado**:
+Tab completa comandos, carpetas y archivos de la palabra bajo el cursor del prompt.
+_Evitar_: autocompletar, sugerencias
+
+**Formulario flotante**:
+Ventana pequeña con un solo campo para renombrar una pestaña o un workspace, o para fijar el comando de inicio.
+_Evitar_: diálogo, modal

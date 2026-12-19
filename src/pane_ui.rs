@@ -4240,8 +4240,7 @@ fn input_area(
                     if let Some(item) = items.get(*selected).cloned() {
                         let from = *replace_from;
                         let p = app.panes.get_mut(&id).unwrap();
-                        p.input.truncate(from);
-                        p.input.push_str(&item);
+                        p.input = crate::completado::aceptar(&p.input, from, &item);
                         app.cursor_to_end = true;
                     }
                     app.overlay = Overlay::None;
@@ -4452,101 +4451,23 @@ fn complete(app: &mut App, id: PaneId) {
     let Some(p) = app.panes.get_mut(&id) else {
         return;
     };
-    let input = p.input.clone();
-    let word_start = input
-        .rfind(|c: char| c == ' ' || c == '\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    let word = &input[word_start..];
-    let first_word = !input[..word_start].chars().any(|c| !c.is_whitespace());
-    let mut items: Vec<String> = Vec::new();
-    if first_word && !word.contains('/') && !word.is_empty() {
-        if let Ok(path) = std::env::var("PATH") {
-            for dir in path.split(':') {
-                if let Ok(rd) = std::fs::read_dir(dir) {
-                    for e in rd.flatten() {
-                        let n = e.file_name().to_string_lossy().to_string();
-                        if n.starts_with(word) && !items.contains(&n) {
-                            items.push(n);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Paths.
-    let expanded = if let Some(rest) = word.strip_prefix('~') {
-        format!(
-            "{}{}",
-            dirs::home_dir()
-                .map(|h| h.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            rest
-        )
-    } else {
-        word.to_string()
-    };
-    let (dir_part, name_part) = match expanded.rfind('/') {
-        Some(i) => (&expanded[..=i], &expanded[i + 1..]),
-        None => ("", expanded.as_str()),
-    };
-    let word_dir_prefix = match word.rfind('/') {
-        Some(i) => &word[..=i],
-        None => "",
-    };
-    let base = if dir_part.starts_with('/') {
-        std::path::PathBuf::from(dir_part)
-    } else {
-        p.cwd.join(dir_part)
-    };
-    if let Ok(rd) = std::fs::read_dir(&base) {
-        let mut v: Vec<String> = Vec::new();
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with(name_part) && (name_part.starts_with('.') || !n.starts_with('.')) {
-                let is_dir = e.path().is_dir();
-                let esc = n.replace(' ', "\\ ");
-                v.push(format!(
-                    "{word_dir_prefix}{esc}{}",
-                    if is_dir { "/" } else { "" }
-                ));
-            }
-        }
-        v.sort();
-        items.extend(v);
-    }
-    items.sort();
-    items.dedup();
-    if items.is_empty() {
-        return;
-    }
-    if items.len() == 1 {
-        p.input.truncate(word_start);
-        p.input.push_str(&items[0]);
-        if !items[0].ends_with('/') {
-            p.input.push(' ');
-        }
-        app.cursor_to_end = true;
-        return;
-    }
-    // Longest common prefix first, then show the menu.
-    let mut prefix = items[0].clone();
-    for it in &items[1..] {
-        while !it.starts_with(&prefix) {
-            prefix.pop();
-        }
-    }
-    if prefix.len() > word.len() {
-        p.input.truncate(word_start);
-        p.input.push_str(&prefix);
+    let path_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    let home = dirs::home_dir();
+    let c = crate::completado::candidatos(&p.input, &p.cwd, home.as_deref(), &path_dirs);
+    let (texto, menu) = crate::completado::aplicar(&p.input, &c);
+    if texto != p.input {
+        p.input = texto;
         app.cursor_to_end = true;
     }
-    items.truncate(200);
-    app.overlay = Overlay::Completions {
-        items,
-        selected: 0,
-        replace_from: word_start,
-    };
+    if let Some(items) = menu {
+        app.overlay = Overlay::Completions {
+            items,
+            selected: 0,
+            replace_from: c.reemplazar_desde,
+        };
+    }
 }
 
 #[cfg(test)]
